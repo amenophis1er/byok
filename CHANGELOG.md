@@ -3,6 +3,25 @@
 All notable changes to this package. It follows [semantic versioning](https://semver.org);
 while on 0.x, a breaking change bumps the minor version.
 
+## 0.1.16
+
+- An OpenAI model that takes function tools on the Responses API only moves over to it again: OpenAI reworded its
+  refusal ("check whether /v1/responses supports your model…"), which was taken for an ordinary error. A 400 or 404
+  from OpenAI's Chat Completions whose message names `v1/responses` now counts, whatever the rest says (a field
+  refused by code, `unsupported_parameter`, is still dropped first). A turn with a reasoning effort moves at once and
+  keeps it, where it was first sent again without.
+- OpenAI is recognised however its address is written (`api.openai.com` alone, a trailing dot) and on its regional
+  hosts (`eu.api.openai.com`): the move above, `prompt_cache_key` and the model facts apply there too.
+- **The `debug` callback no longer gets image and document bytes** on the Responses API, nor document bytes on Chat
+  Completions, nor short ones (under 200 characters) on Messages and Gemini, nor an image part the model made, in
+  the result or replayed. It gets a copy of the result, not the object `chat()` returns, and a long web address is
+  no longer taken for an image. Text is logged as it is, base64 a tool wrote into its own text included.
+- A refusal over the protocol with no other protocol left to try is a `kind: 'http'` failure with its status, code,
+  message and request id, where it was a bare `request` one.
+- The Codex catalog is asked for as Codex 0.180.0 (it was 0.162.0): ChatGPT hides newer models from a client it deems
+  too old, GPT-6.3 Astra and GPT-6.2 among them. `CODEX_MODELS`, the list shown when the catalog cannot be fetched, is
+  now GPT-6.3 to GPT-5.6 Luna.
+
 ## 0.1.15
 
 - `useAiPlatform(platform)` and `AiPlatform` (`./background`): the worker's handlers on a host that is not a Chrome

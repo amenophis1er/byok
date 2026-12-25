@@ -15,6 +15,7 @@
 
 import type { ModelCapabilities, ModelInfo } from '../types.js';
 import type { Connection } from './connection.js';
+import { isOpenAi } from './http.js';
 
 /** The fields of a `ModelInfo` beyond its id and name. */
 export type ModelFacts = Omit<ModelInfo, 'id' | 'name'>;
@@ -161,7 +162,7 @@ export function knownModelInfo(conn: Pick<Connection, 'kind' | 'baseUrl' | 'issu
   if (conn.kind === 'openai-compatible') {
     if (conn.issuer === 'opencode') return knownModelInfoByName(id);
     const host = hostOf(conn.baseUrl);
-    if (host === 'api.openai.com') return first(GPT, plain);
+    if (isOpenAi(conn.baseUrl)) return first(GPT, plain);
     // Google's OpenAI-compatible root lists no limits; the table says them.
     if (host === 'generativelanguage.googleapis.com') return geminiTableFacts(id);
   }

@@ -5,7 +5,7 @@
  * Four protocols — the Messages API, the Responses API, Chat Completions and
  * the Gemini API — each streamed and returned only after the provider's
  * terminal event. A server that serves the model on another protocol says so
- * with HTTP 400, and the next candidate is tried.
+ * (HTTP 400, or OpenAI's 404), and the next candidate is tried.
  */
 
 import type { AIChatRequest, AIChatResult, AIFailure, Protocol } from '../types.js';
@@ -16,7 +16,7 @@ import { CODEX_RESPONSES_URL, codexBody, codexFailure, codexHttpError, codexResu
 import { readSse } from './sse.js';
 import { withClaudeCodeSystem } from './anthropic-oauth.js';
 import { CODEX_ORIGINATOR } from './openai-oauth.js';
-import { ANTHROPIC_BASE, ANTHROPIC_VERSION, HttpError, anthropicHeaders, apiRoot, describeHttpText, errMessage, failureSource, fetchOf, rateLimitFields, shortRateLimit, type ConnectionCredential, type Fetch, type RequestOptions } from './http.js';
+import { ANTHROPIC_BASE, ANTHROPIC_VERSION, HttpError, anthropicHeaders, apiRoot, describeHttpText, errMessage, failureSource, fetchOf, isOpenAi, rateLimitFields, shortRateLimit, type ConnectionCredential, type Fetch, type RequestOptions } from './http.js';
 import { rateLimitOf } from './rate-limit.js';
 import { authorizerFor, protocolOf, tokenOf, type Connection } from './connection.js';
 import { anthropicState, withoutThinking } from './provider-state.js';
@@ -64,7 +64,11 @@ export interface ChatOptions extends RequestOptions {
    * `req.idleTimeoutMs` takes precedence.
    */
   idleTimeoutMs?: number;
-  /** Gets each request (URL and body, image bytes redacted) and result. Off when absent. */
+  /**
+   * Gets each request (URL and body) and result, as copies with the bytes of image and document parts redacted. Text is
+   * logged as it is: prompts, answers, tool arguments and results, with whatever a tool wrote into them (base64 in a
+   * JSON string included). Off when absent.
+   */
   debug?: (label: string, data: unknown) => void;
   /** Appended to "no model / no key" errors: tell users where to fix it. */
   settingsHint?: string;
@@ -126,7 +130,7 @@ export async function chat(conn: Connection, credential: ConnectionCredential, r
         const result = await turn(protocol, ctx);
         if (candidates.length > 1) learnedProtocols.set(learnKey(conn, model), protocol);
         if (result.ok && result.usage) onEvent({ type: 'usage', usage: { ...result.usage } });
-        options.debug?.('chat result', result);
+        options.debug?.('chat result', redactImages(result));
         if (result.ok) return result;
         // A failure from inside the stream: the module said what it knows; whether output had streamed is known here.
         const { failure, ...rest } = transient(result);
@@ -136,9 +140,11 @@ export async function chat(conn: Connection, credential: ConnectionCredential, r
         mismatch = error;
       }
     }
-    throw new Error(conn.issuer === 'opencode'
-      ? `OpenCode serves ${model} on a protocol this library does not speak (${mismatch?.message}).`
-      : mismatch?.message);
+    // No candidate left: the last refusal is the answer, with its status, code and request id.
+    const refusal = mismatch!.refusal;
+    throw conn.issuer === 'opencode'
+      ? new HttpError(refusal.status, `OpenCode serves ${model} on a protocol this library does not speak (${refusal.message}).`, refusal, refusal)
+      : refusal;
   } catch (error) {
     if (options.signal?.aborted) return failed('Stopped.', { kind: 'stopped', ...cause(options.signal.reason) });
     if (controller.signal.aborted) return failed(TIMED_OUT, { kind: 'timeout', ...(timedOut ? { timeout: timedOut } : {}) });
@@ -219,20 +225,16 @@ class Idle {
 
 /**
  * Some servers serve a model on another protocol than the connection's and
- * say so with HTTP 400. OpenCode serves each model on its origin's — Claude
+ * say so with HTTP 400 (or OpenAI's 404). OpenCode serves each model on its origin's — Claude
  * on Messages, GPT on Responses, most others on Chat Completions — and
  * answers "Model does not support this protocol" to any other; OpenAI's newer
- * models take function tools on Responses only ("use /v1/responses"). The
- * candidates are tried in order, and what a model answered to is kept for the
- * process's lifetime.
+ * models take function tools on Responses only, and name /v1/responses in a
+ * refusal whose wording changes. The candidates are tried in order, and what
+ * a model answered to is kept for the process's lifetime.
  */
 const learnedProtocols = new Map<string, Protocol>();
 const PROTOCOLS: readonly Protocol[] = ['chat-completions', 'anthropic', 'responses', 'gemini'];
 const learnKey = (conn: Connection, model: string) => `${conn.id ?? conn.baseUrl}:${model}`;
-
-const isOpenAi = (baseUrl: string): boolean => {
-  try { return new URL(baseUrl).hostname === 'api.openai.com'; } catch { return false; }
-};
 
 /** The protocols to try for a model on a connection, likeliest first. */
 export function protocolCandidates(conn: Connection, model: string): Protocol[] {
@@ -250,7 +252,9 @@ export function protocolCandidates(conn: Connection, model: string): Protocol[] 
 }
 
 /** The server's answer to a request in a protocol it does not serve that model on. */
-class ProtocolMismatch extends Error {}
+class ProtocolMismatch extends Error {
+  constructor(readonly refusal: HttpError) { super(refusal.message); }
+}
 
 /**
  * An HTTP failure as an error: a protocol mismatch when the server says so,
@@ -258,9 +262,19 @@ class ProtocolMismatch extends Error {}
  * coming back.
  */
 function httpError(res: Response, text: string): Error {
-  const message = describeHttpText(res.status, text);
-  const mismatch = res.status === 400 && (/does not support this protocol/i.test(text) || /use \/v1\/responses/i.test(text));
-  return mismatch ? new ProtocolMismatch(message) : new HttpError(res.status, message, rateLimitOf(res.status, res.headers, text), failureSource(res, text));
+  const refusal = new HttpError(res.status, describeHttpText(res.status, text), rateLimitOf(res.status, res.headers, text), failureSource(res, text));
+  return res.status === 400 && /does not support this protocol/i.test(text) ? new ProtocolMismatch(refusal) : refusal;
+}
+
+/**
+ * Whether a Chat Completions refusal sends the turn to the Responses API: OpenAI (or OpenCode, passing its answer on)
+ * names `v1/responses` in the message, however it words the rest — with a 400 for a request the model takes there
+ * only, a 404 for a model served there only.
+ */
+function namesResponses(conn: Connection, refusal: HttpError): boolean {
+  return (refusal.status === 400 || refusal.status === 404)
+    && (conn.issuer === 'opencode' || isOpenAi(conn.baseUrl))
+    && /\bv1\/responses\b/i.test(refusal.providerMessage ?? refusal.message);
 }
 
 /** A failure event in a Responses stream from a server other than ChatGPT, in its own words. */
@@ -279,11 +293,34 @@ interface Turn {
   onEvent?: ChatEventSink;
 }
 
-/** Request bodies for the debug log, with image bytes replaced (they are never logged). */
+/**
+ * A request body or a result for the debug log: a copy with image and document bytes replaced. Text is left as it is,
+ * media written inside it too. What cannot be copied (nested past the stack) is logged as a note: the log never decides
+ * how a turn ends.
+ */
 function redactImages(body: unknown): unknown {
-  return JSON.parse(JSON.stringify(body, (key, value: unknown) =>
-    (key === 'data' || key === 'url') && typeof value === 'string' && (value.length > 200 || value.startsWith('data:'))
-      ? `[${value.length} chars redacted]` : value));
+  try {
+    return JSON.parse(JSON.stringify(body, function (this: Record<string, unknown>, key, value: unknown) {
+      return typeof value === 'string' && isMedia(this, key, value) ? `[${value.length} chars redacted]` : value;
+    }));
+  } catch {
+    return '[could not be copied for the log]';
+  }
+}
+
+/** Whether a string under `key` of `holder` is a file's bytes, where each protocol carries them. */
+function isMedia(holder: Record<string, unknown>, key: string, value: string): boolean {
+  switch (key) {
+    // Messages and Gemini: bare base64, known by the media type beside it; without one, `data` is a tool's own argument.
+    case 'data': return 'media_type' in holder || 'mimeType' in holder || 'mime_type' in holder || /^data:/i.test(value);
+    // Documents on both of OpenAI's: a data URL or bare base64, and nothing else goes by that name.
+    case 'file_data': return true;
+    // Chat Completions and Responses images: a data URL; a web address, however long, is not the image.
+    case 'url': case 'image_url': return /^data:/i.test(value);
+    // An image the model made on Responses, in a result's `providerState` and its replay.
+    case 'result': return holder['type'] === 'image_generation_call';
+    default: return false;
+  }
 }
 
 async function post(t: Turn, url: URL, headers: Record<string, string>, body: unknown): Promise<Response> {
@@ -478,8 +515,14 @@ async function chatCompletionsTurn(t: Turn): Promise<AIChatResult> {
   let res = await send();
   while (!res.ok) {
     const text = await errorText(res);
+    const error = httpError(res, text);
     const field = rejectedField(res.status, text);
-    if (!field || omit.has(field) || !(field in body)) throw httpError(res, text);
+    const droppable = field !== undefined && !omit.has(field) && field in body;
+    // The move to the Responses API comes before dropping a field: its refusal names `reasoning_effort` too, and the Responses API
+    // takes the effort asked for. Unless the code says it is the field alone that was refused.
+    if (error instanceof HttpError && namesResponses(t.conn, error)
+      && !(droppable && /^(unsupported|unknown)_parameter$/.test(error.providerCode ?? ''))) throw new ProtocolMismatch(error);
+    if (!droppable) throw error;
     omit.add(field);
     res = await send();
   }

@@ -319,11 +319,21 @@ describe('chat()', () => {
       expect(calls(fetched)[3]).toBe('https://opencode.ai/inference/v1/responses');
     });
 
+    it('reaches the Responses API when OpenCode passes on OpenAI\'s refusal naming it', async () => {
+      seed([opencode('house-model')], 'o');
+      const fetched = vi.fn()
+        .mockResolvedValueOnce(new Response('{"error":{"message":"Check whether /v1/responses supports your model."}}', { status: 400 }))
+        .mockResolvedValueOnce(mismatch()).mockResolvedValueOnce(responsesAnswer());
+      vi.stubGlobal('fetch', fetched);
+      expect(await chat({ system: '', messages: [{ role: 'user', content: 'go' }] })).toMatchObject({ ok: true, text: 'hi' });
+      expect(calls(fetched).at(-1)).toBe('https://opencode.ai/inference/v1/responses');
+    });
+
     it('says so when OpenCode serves a model on a protocol it has no client for', async () => {
       seed([opencode('something-new')], 'o');
       vi.stubGlobal('fetch', vi.fn(async () => mismatch()));
       const result = await chat({ system: '', messages: [{ role: 'user', content: 'go' }] });
-      expect(result).toMatchObject({ ok: false, error: 'OpenCode serves something-new on a protocol this library does not speak (HTTP 400: Model does not support this protocol.).' });
+      expect(result).toMatchObject({ ok: false, error: 'OpenCode serves something-new on a protocol this library does not speak (HTTP 400: Model does not support this protocol.).', failure: { kind: 'http', status: 400, providerMessage: 'Model does not support this protocol.' } });
       expect(result).not.toHaveProperty('retryable');
     });
 
@@ -378,6 +388,33 @@ describe('chat()', () => {
       vi.stubGlobal('fetch', vi.fn(async () => new Response('{"error":{"message":"bad"}}', { status: 400 })));
       seed([conn('ob', { baseUrl: 'https://api.openai.com/v1', model: 'gpt-5.5', apiKeyEnc: { plain: 'sk-1' } })], 'ob');
       expect(await chat({ system: '', messages: [{ role: 'user', content: 'go' }] })).toMatchObject({ ok: false, error: 'HTTP 400: bad' });
+    });
+
+    it.each([undefined, 'high'] as const)('moves over however OpenAI words the refusal, in one refused request, per model (reasoning: %s)', async (reasoning) => {
+      const id = `ow-${reasoning}`;
+      seed([conn(id, { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.3-astra', apiKeyEnc: { plain: 'sk-1' } })], id);
+      const refusal = () => new Response(JSON.stringify({ error: { message: 'On this model, function tools conflict with the default \'reasoning_effort\' in Chat Completions. For reasoning across tool turns, check whether /v1/responses supports your model and settings.' } }), { status: 400 });
+      const fetched = vi.fn(async (url: URL | string) => String(url).endsWith('/chat/completions') ? refusal() : responsesAnswer());
+      vi.stubGlobal('fetch', fetched);
+      const turn = (model?: string) => chat({ system: '', messages: [{ role: 'user', content: 'go' }], tools: [{ name: 'browser', description: 'd', inputSchema: {} }], ...(reasoning ? { reasoning } : {}), ...(model ? { model } : {}) });
+      expect(await turn()).toMatchObject({ ok: true, text: 'hi' });
+      expect(await turn()).toMatchObject({ ok: true });
+      const [cc, responses] = ['https://api.openai.com/v1/chat/completions', 'https://api.openai.com/v1/responses'];
+      expect(calls(fetched)).toEqual([cc, responses, responses]);
+      if (reasoning) expect(JSON.parse(String((fetched.mock.calls[1] as unknown as [URL, RequestInit])[1].body))).toMatchObject({ reasoning: { effort: reasoning } });
+      await turn('gpt-6.3-other');
+      expect(calls(fetched).slice(3)).toEqual([cc, responses]);
+    });
+
+    it('keeps a 400 that names /v1/responses as the answer, whole, when it comes from the Responses API or another server', async () => {
+      const refused = () => vi.fn(async () => new Response('{"error":{"message":"Cannot use /v1/responses with this.","code":"bad_field"}}', { status: 400, headers: { 'x-request-id': 'req_1' } }));
+      for (const [id, over] of [['nr', { baseUrl: 'https://api.openai.com/v1', protocol: 'responses' }], ['ns', { baseUrl: 'https://llm.example/v1' }]] as const) {
+        seed([conn(id, { ...over, apiKeyEnc: { plain: 'sk-1' } })], id);
+        const fetched = refused();
+        vi.stubGlobal('fetch', fetched);
+        expect(await chat({ system: '', messages: [{ role: 'user', content: 'go' }] })).toMatchObject({ ok: false, failure: { kind: 'http', status: 400, providerCode: 'bad_field', providerMessage: 'Cannot use /v1/responses with this.', requestId: 'req_1' } });
+        expect(fetched).toHaveBeenCalledTimes(1);
+      }
     });
 
     it('reports a non-ChatGPT Responses failure event in the provider\'s words', async () => {
