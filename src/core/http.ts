@@ -27,6 +27,14 @@ export function apiRoot(baseUrl: string): string {
 }
 
 /**
+ * Whether requests to a base URL reach OpenAI's own API: `api.openai.com`, or a host under it (the data residency
+ * regions, `eu.api.openai.com`). Read from the root requests go to, so a bare `api.openai.com` counts too.
+ */
+export function isOpenAi(baseUrl: string): boolean {
+  try { return /(^|\.)api\.openai\.com\.?$/.test(new URL(apiRoot(baseUrl)).hostname); } catch { return false; }
+}
+
+/**
  * Auth headers for one request; may also edit the URL (a device-key
  * signature adds `ts` to the query).
  */

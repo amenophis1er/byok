@@ -44,17 +44,19 @@ export const CODEX_ORIGINATOR = 'codex_cli_rs';
  * from clients it deems too old, so bump this with releases (`npm view
  * @openai/codex version`).
  */
-export const CODEX_CLIENT_VERSION = '0.162.0';
+export const CODEX_CLIENT_VERSION = '0.180.0';
 
 /** What the dropdown shows when the catalog cannot be fetched (no network, a revoked sign-in). */
 export const CODEX_MODELS = [
-  'gpt-5.6-sol',
+  'gpt-6.3-astra',
+  'gpt-6.2-sol',
+  'gpt-6.2-astra',
+  'gpt-6.1-terra',
+  'gpt-6.1-sol',
+  'gpt-6-astra',
+  'gpt-6-sol',
+  'gpt-6-luna',
   'gpt-5.6-luna',
-  'gpt-5.6-terra',
-  'gpt-5.5',
-  'gpt-5.4',
-  'gpt-5.4-mini',
-  'gpt-5.3-codex-spark',
 ];
 
 /**

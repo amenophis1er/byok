@@ -49,7 +49,7 @@ export function chatgptPollDelay(intervalSec: number, slowDowns: number): number
 export const chromePlatform: AiPlatform;
 
 // @public
-export const CODEX_CLIENT_VERSION = "0.162.0";
+export const CODEX_CLIENT_VERSION = "0.180.0";
 
 // @public
 export const CODEX_MODELS: string[];

@@ -28,6 +28,7 @@ import { chatCompletionsState, tagged } from './provider-state.js';
 import { GEMINI_SIGNATURE_PLACEHOLDER, checksSignatures } from './chat-gemini.js';
 import { endedEarly, streamFailure } from './failure.js';
 import { functionTools, webSearchTool } from './tools.js';
+import { isOpenAi } from './http.js';
 
 /** What an assistant turn carries back: each tool call's `extra_content`, by call id. */
 interface OpenAiState {
@@ -155,7 +156,7 @@ export function openaiBody(req: AIChatRequest, model: string, base: string, omit
   // A Chat Completions server has no web search of its own: asked for one, the turn fails before any request rather than drop it in silence.
   if (webSearchTool(req)) throw new Error('This server speaks Chat Completions, which has no web search tool: leave the web_search tool out for it.'); // chat() skips the protocol first; this guards a direct caller
   const tools = functionTools(req).map((tool) => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.inputSchema } }));
-  const openai = /(^|\.)openai\.com$/i.test(safeHost(base));
+  const openai = isOpenAi(base);
   // Google's OpenAI-compatible root (the Gemini API, or Vertex, global or regional: `us-central1-aiplatform…`) serving a model that
   // checks thought signatures: the replay needs the placeholder.
   const google = /(^|\.)generativelanguage\.googleapis\.com$|(^|[.-])aiplatform\.googleapis\.com$/i.test(safeHost(base)) && checksSignatures(model);
