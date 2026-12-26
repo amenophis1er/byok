@@ -2,8 +2,8 @@
  * One model turn with tools, against any connection, in any runtime with
  * `fetch` and streams: the browser, Node 20+, Bun, Deno, Workers.
  *
- * Four protocols — the Messages API, the Responses API, Chat Completions and
- * the Gemini API — each streamed and returned only after the provider's
+ * Five protocols — the Messages API, the Responses API, Chat Completions, the
+ * Gemini API and Google's Interactions API — each streamed and returned only after the provider's
  * terminal event. A server that serves the model on another protocol says so
  * (HTTP 400, or OpenAI's 404), and the next candidate is tried.
  */
@@ -12,12 +12,13 @@ import type { AIChatRequest, AIChatResult, AIFailure, Protocol } from '../types.
 import { anthropicBody, anthropicMessages, anthropicResult, claudeThinking } from './chat-anthropic.js';
 import { openaiBody, openaiResult, rejectedField, type OptionalField } from './chat-openai.js';
 import { geminiBody, geminiResult } from './chat-gemini.js';
+import { interactionsBody, interactionsResult } from './chat-interactions.js';
 import { CODEX_RESPONSES_URL, carriesField, codexBody, codexFailure, codexHttpError, codexResult, rejectedResponsesField, type ResponsesField } from './chat-codex.js';
 import { readSse } from './sse.js';
 import { withClaudeCodeSystem } from './anthropic-oauth.js';
 import { CODEX_ORIGINATOR } from './openai-oauth.js';
 import { ANTHROPIC_BASE, ANTHROPIC_VERSION, HttpError, anthropicHeaders, apiRoot, describeHttpText, errMessage, failureSource, fetchOf, isDeepSeek, isMeta, isOpenAi, isXai, rateLimitFields, shortRateLimit, type ConnectionCredential, type Fetch, type RequestOptions } from './http.js';
-import { rateLimitOf } from './rate-limit.js';
+import { googleDayQuota, rateLimitOf } from './rate-limit.js';
 import { authorizerFor, protocolOf, tokenOf, type Connection } from './connection.js';
 import { anthropicState, withoutThinking, type ResponsesServer } from './provider-state.js';
 import { webSearchTool } from './tools.js';
@@ -326,8 +327,8 @@ function redactImages(body: unknown): unknown {
 /** Whether a string under `key` of `holder` is a file's bytes, where each protocol carries them. */
 function isMedia(holder: Record<string, unknown>, key: string, value: string): boolean {
   switch (key) {
-    // Messages and Gemini: bare base64, known by the media type beside it; without one, `data` is a tool's own argument.
-    case 'data': return 'media_type' in holder || 'mimeType' in holder || 'mime_type' in holder || /^data:/i.test(value);
+    // Messages, Gemini and Interactions: bare base64, known by the media type beside it, or the content's own type when it reads as base64; without one, `data` is a tool's own argument.
+    case 'data': return (/^(?:image|audio|video|document)$/.test(String(holder['type'])) && /^[A-Za-z0-9+/_-]+=*$/.test(value)) || 'media_type' in holder || 'mimeType' in holder || 'mime_type' in holder || /^data:/i.test(value);
     // Documents on both of OpenAI's: a data URL or bare base64, and nothing else goes by that name.
     case 'file_data': return true;
     // Chat Completions and Responses images: a data URL; a web address, however long, is not the image.
@@ -383,6 +384,7 @@ async function turn(protocol: Protocol, t: Turn): Promise<AIChatResult> {
   if (protocol === 'anthropic') return anthropicTurn(t);
   if (protocol === 'responses') return responsesTurn(t);
   if (protocol === 'gemini') return geminiTurn(t);
+  if (protocol === 'interactions') return interactionsTurn(t);
   return chatCompletionsTurn(t);
 }
 
@@ -401,6 +403,26 @@ async function geminiTurn(t: Turn): Promise<AIChatResult> {
   const res = await post(t, url, headers, geminiBody(t.req, t.model));
   if (!res.ok) throw httpError(res, await errorText(res));
   return geminiResult(readSse(bodyOf(t, res)), t.onEvent);
+}
+
+/** Google's Interactions API, with the key in `x-goog-api-key`. */
+async function interactionsTurn(t: Turn): Promise<AIChatResult> {
+  const { conn, credential } = t;
+  const url = new URL(`${geminiRoot(conn.baseUrl)}/interactions`);
+  const token = tokenOf(credential);
+  const headers = typeof credential === 'function' ? await authorizerFor(conn, credential)('POST', url) : token ? { 'x-goog-api-key': token } : {};
+  const res = await post(t, url, headers, interactionsBody(t.req, t.model));
+  if (!res.ok) {
+    const text = await errorText(res);
+    const error = httpError(res, text);
+    if (!(error instanceof HttpError) || error.status !== 429) throw error;
+    // Google's codes name the window: a day's quota used up, or a limit by the minute or shorter.
+    const limit = rateLimitOf(res.status, res.headers, text);
+    if (error.providerCode === 'quota_exceeded') throw new HttpError(error.status, error.message, { ...limit, resetAt: undefined, ...googleDayQuota() }, error);
+    if (error.providerCode === 'rate_limit_exceeded' || error.providerCode === 'too_many_requests') throw new HttpError(error.status, error.message, { quota: 'minute', ...limit }, error);
+    throw error;
+  }
+  return interactionsResult(readSse(bodyOf(t, res)), t.onEvent);
 }
 
 /** Messages API: Anthropic itself (key or subscription), or another server serving it, such as OpenCode. */

@@ -156,6 +156,11 @@ describe('the request, per provider', () => {
     expect(geminiThinking('medium', 'gemini-3.1-pro-preview')).toEqual({ thinkingConfig: { thinkingLevel: 'MEDIUM', includeThoughts: true } });
     expect(geminiThinking('off', 'gemini-3.1-pro-preview')).toEqual({ thinkingConfig: { thinkingLevel: 'LOW' } });
     expect(geminiThinking('medium', 'gemini-3.5-flash')).toEqual({ thinkingConfig: { thinkingLevel: 'MEDIUM', includeThoughts: true } });
+    // No model from 3 on stops thinking: off is its least, minimal only where it is taken. A name without a number is a new one.
+    for (const [model, thinkingLevel] of [['gemini-helium', 'MINIMAL'], ['gemini-nano-banana-3', 'MINIMAL'], ['gemini-3.6-flash', 'MINIMAL'], ['gemini-3.1-flash-lite', 'MINIMAL'], ['gemini-3.8-flash', 'LOW'], ['gemini-4-neon', 'LOW'], ['gemini-flash-latest', 'LOW']] as const) {
+      expect(geminiThinking('off', model), model).toEqual({ thinkingConfig: { thinkingLevel } });
+    }
+    expect([geminiThinking('low', 'gemini-nano-banana-3'), geminiThinking('low', 'gemini-3.1-flash-lite-image'), geminiThinking('medium', 'gemini-3.1-flash-lite-image'), geminiThinking('medium', 'gemini-nano-banana-3')].map((c) => (c['thinkingConfig'] as { thinkingLevel: string }).thinkingLevel)).toEqual(['MINIMAL', 'MINIMAL', 'HIGH', 'MEDIUM']);
     expect(geminiThinking('high', 'gemma-3-27b-it')).toEqual({});
     expect(geminiThinking(undefined, 'gemini-3-pro')).toEqual({});
     expect(geminiBody({ ...req, reasoning: 'medium' }, 'gemini-3-flash')['generationConfig']).toMatchObject({ thinkingConfig: { thinkingLevel: 'MEDIUM' } });

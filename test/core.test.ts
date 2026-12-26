@@ -119,7 +119,7 @@ describe('core chat()', () => {
     expect(debug).toHaveBeenCalledWith('chat result', expect.objectContaining({ ok: true }));
   });
 
-  it.each((['chat-completions', 'responses', 'anthropic', 'gemini'] as const).flatMap((protocol) => [[protocol, 300], [protocol, 40]] as const))('redacts image and document bytes from the debug log on %s (%i characters)', async (protocol, size) => {
+  it.each((['chat-completions', 'responses', 'anthropic', 'gemini', 'interactions'] as const).flatMap((protocol) => [[protocol, 300], [protocol, 40]] as const))('redacts image and document bytes from the debug log on %s (%i characters)', async (protocol, size) => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 400 })));
     const debug = vi.fn();
     const content = [{ type: 'image' as const, mediaType: 'image/png', data: 'A'.repeat(size) }, { type: 'document' as const, mediaType: 'application/pdf', data: 'B'.repeat(size) }];

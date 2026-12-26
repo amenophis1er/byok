@@ -167,6 +167,9 @@ export type ProviderState = {
     protocol: 'gemini';
     parts: Array<Record<string, unknown>>;
 } | {
+    protocol: 'interactions';
+    steps: Array<Record<string, unknown>>;
+} | {
     protocol: 'chat-completions';
     extraContent: Record<string, unknown>; /** The turn's reasoning, kept for DeepSeek alone, which asks for it back. */
     reasoningContent?: string;
@@ -180,12 +183,13 @@ export type ProviderState = {
 export const providerState: {
     anthropic: (blocks: Array<Record<string, unknown>>) => ProviderState;
     gemini: (parts: Array<Record<string, unknown>>) => ProviderState;
+    interactions: (steps: Array<Record<string, unknown>>) => ProviderState;
     chatCompletions: (extraContent: Record<string, unknown>, reasoningContent?: string) => ProviderState;
     responses: (items: Array<Record<string, unknown>>, server?: ResponsesServer) => ProviderState;
 };
 
 // @public
-export type ProviderStateProtocol = 'anthropic' | 'gemini' | 'chat-completions' | 'responses';
+export type ProviderStateProtocol = 'anthropic' | 'gemini' | 'interactions' | 'chat-completions' | 'responses';
 
 // @public
 export interface RateLimit {

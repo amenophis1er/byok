@@ -222,14 +222,17 @@ What it guarantees:
   back as `argsError` (answer them with an error result). A turn cut off by the
   token limit or a refusal (`stopReason: 'length' | 'refusal'`) carries no tool
   calls.
-- **Four protocols, any server.** A connection's `protocol` is how its
+- **Five protocols, any server.** A connection's `protocol` is how its
   requests are written: `anthropic` (the Messages API), `responses` (the OpenAI
-  Responses API), `chat-completions` or `gemini` (the Gemini API). The kind
+  Responses API), `chat-completions`, `gemini` (the Gemini API) or
+  `interactions` (Google's Interactions API). The kind
   picks it — Anthropic, ChatGPT, OpenAI-compatible — and an openai-compatible
   connection saved with another speaks that: `responses` for OpenAI's own
   Responses API at `${baseUrl}/responses` (DeepSeek's without the `/v1`), `gemini` for Google's
-  `models/{model}:streamGenerateContent` (the Gemini preset carries it; pass
-  `preset.protocol` on save). An OpenCode sign-in speaks whichever each model
+  `models/{model}:streamGenerateContent`, `interactions` for its newer
+  `/interactions`, which Google recommends and the Gemini preset carries (pass
+  `preset.protocol` on save). Google stores an interaction for up to 55 days
+  by default; every request here says `store: false`. An OpenCode sign-in speaks whichever each model
   is served on: Claude on Messages, GPT on Responses, Gemini on the Gemini API,
   most others on Chat Completions; the wrong guess is answered with a 400 and
   the next is tried.
@@ -286,13 +289,13 @@ What it guarantees:
   user message after them. A server without image or PDF input rejects the
   request: fall back to text.
 - **Replay what the provider needs.** `providerState` (Anthropic: the turn's
-  content blocks, thinking signatures included; Gemini: its parts with their
-  thought signatures) must be stored with the assistant message and sent back
+  content blocks, thinking signatures included; Gemini: its parts, or its steps on the
+  Interactions API, with their thought signatures) must be stored with the assistant message and sent back
   unchanged. It is tagged with the protocol that wrote it and replayed only
   there: move a conversation to another provider and each assistant turn is
   replayed from its text and tool calls instead. `stripProviderState(messages)`
   from the core drops it outright. A host that keeps its own transcript
-  blocks builds the state with `providerState.anthropic(blocks)` (`.gemini`,
+  blocks builds the state with `providerState.anthropic(blocks)` (`.gemini`, `.interactions`,
   `.chatCompletions`, `.responses`) and reads one back with
   `readProviderState(state)`, which says the protocol and what it holds.
   Meta's, xAI's and DeepSeek's turns are marked as their own (`providerState.responses(items, 'meta')`,
@@ -377,7 +380,7 @@ apart; the query alone on the Responses API and Gemini, which do not. A
 turn cut off in the middle of a tool call (`stopReason` `length` or
 `refusal`) names it in `truncatedToolCall: { id, name, raw }`, never in
 `toolCalls` — the call whose arguments did not come whole, or came not at
-all; Gemini, which sends a call whole or not at all, never names one. The
+all; the Gemini API, which sends a call whole or not at all, never names one. The
 calls such a turn had made whole are in `toolCalls` all the same, their
 blocks kept in `providerState`: answer them, then replay the turn, as the
 providers want a result for every call they are given back.
@@ -396,11 +399,11 @@ result.usage?.reasoningTokens;
 control (Anthropic's adaptive thinking and effort, or a budget on the 4.5
 generation and before; OpenAI's `reasoning_effort` and the Responses API's
 `reasoning` with its encrypted content replayed through `providerState`;
-Gemini's `thinkingLevel` or `thinkingBudget`); absent, nothing is sent and
+Gemini's `thinkingLevel` or `thinkingBudget`, `thinking_level` on the Interactions API); absent, nothing is sent and
 the model does what it does by default. `'on'` asks for thinking and its
 summaries at the provider's own default, no effort or budget named
 (Anthropic: adaptive with no effort, or the medium budget; Responses: the
-summary alone; Gemini: `includeThoughts`; Ollama: `think: true`; OpenAI's
+summary alone; Gemini: the thought summaries; Ollama: `think: true`; OpenAI's
 Chat Completions: nothing). `'off'` sends each family's least: OpenAI's
 `none` (GPT-5.1 on), `minimal` (GPT-5, and Meta's Muse models), `low` (Grok 4.5 on) or `low` (Codex models, o-series;
 nothing on the Pro models; and everything on the ChatGPT backend, whose
@@ -515,7 +518,7 @@ The global `fetch` of Node, Bun, Deno and the browser is itself a `Fetch`.
 A connection is `{ kind, baseUrl, protocol?, model?, auth?, accountId?, issuer?, orgId?, originator? }`:
 `kind: 'anthropic'` with `baseUrl: ''` for the Messages API at Anthropic (or a
 root such as `https://gateway.example/anthropic/v1` to post there instead), `'openai-compatible'`
-with `protocol` `'chat-completions'` (default), `'responses'` or `'gemini'`, and
+with `protocol` `'chat-completions'` (default), `'responses'`, `'gemini'` or `'interactions'`, and
 `'chatgpt'` for a Codex token (`originator` names your client in its requests;
 default `codex_cli_rs`, the Codex CLI's). The credential is the key or token, or a
 function `(method, url) => headers` that signs each request (an Ollama device

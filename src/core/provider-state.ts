@@ -15,7 +15,7 @@
 import type { AIMessage } from '../types.js';
 
 /** The protocol a `providerState` was written under. */
-export type ProviderStateProtocol = 'anthropic' | 'gemini' | 'chat-completions' | 'responses';
+export type ProviderStateProtocol = 'anthropic' | 'gemini' | 'interactions' | 'chat-completions' | 'responses';
 
 type Tagged = { protocol: ProviderStateProtocol } & Record<string, unknown>;
 
@@ -36,6 +36,12 @@ export function geminiState(state: unknown): Array<Record<string, unknown>> | un
   // The old shape: a bare array of parts, none with a type (that is a block's mark).
   if (Array.isArray(state) && state.every((p) => isObject(p) && !('type' in p))) return state as Array<Record<string, unknown>>;
   return undefined;
+}
+
+/** The Interactions API's steps for a model turn: the state written under it, else nothing (a list with anything but typed steps included, so the turn is rebuilt). */
+export function interactionsState(state: unknown): Array<Record<string, unknown>> | undefined {
+  if (!isTagged(state) || state.protocol !== 'interactions' || !Array.isArray(state['steps'])) return undefined;
+  return state['steps'].every((step) => isObject(step) && typeof step['type'] === 'string') ? (state['steps'] as Array<Record<string, unknown>>) : undefined;
 }
 
 /** A Chat Completions turn's `extra_content` by call id: the state written under that protocol, else nothing. */
@@ -77,12 +83,14 @@ export function responsesState(state: unknown, server?: ResponsesServer): Array<
 
 /**
  * A `providerState`, read: the protocol it was written under and what it
- * holds — Anthropic's content blocks, Gemini's parts, a Chat Completions
+ * holds — Anthropic's content blocks, Gemini's parts, the Interactions API's
+ * steps, a Chat Completions
  * turn's `extra_content` by call id, the Responses API's output items.
  */
 export type ProviderState =
   | { protocol: 'anthropic'; blocks: Array<Record<string, unknown>> }
   | { protocol: 'gemini'; parts: Array<Record<string, unknown>> }
+  | { protocol: 'interactions'; steps: Array<Record<string, unknown>> }
   | { protocol: 'chat-completions'; extraContent: Record<string, unknown>; /** The turn's reasoning, kept for DeepSeek alone, which asks for it back. */ reasoningContent?: string }
   | { protocol: 'responses'; items: Array<Record<string, unknown>>; /** Set on what Meta, xAI or DeepSeek wrote: replayed to that one only, and nothing else is. */ server?: ResponsesServer };
 
@@ -95,6 +103,7 @@ export type ProviderState =
 export const tagged = {
   anthropic: (blocks: Array<Record<string, unknown>>): ProviderState => ({ protocol: 'anthropic', blocks }),
   gemini: (parts: Array<Record<string, unknown>>): ProviderState => ({ protocol: 'gemini', parts }),
+  interactions: (steps: Array<Record<string, unknown>>): ProviderState => ({ protocol: 'interactions', steps }),
   /** `reasoningContent` for a turn DeepSeek answered. */
   chatCompletions: (extraContent: Record<string, unknown>, reasoningContent?: string): ProviderState => ({ protocol: 'chat-completions', extraContent, ...(reasoningContent ? { reasoningContent } : {}) }),
   /** `server` for a turn Meta (`'meta'`), xAI (`'xai'`) or DeepSeek (`'deepseek'`) answered. */
@@ -114,6 +123,8 @@ export function readProviderState(state: unknown): ProviderState | undefined {
   if (blocks) return objects(blocks) ? { protocol: 'anthropic', blocks } : undefined;
   const parts = geminiState(state);
   if (parts) return objects(parts) ? { protocol: 'gemini', parts } : undefined;
+  const steps = interactionsState(state);
+  if (steps) return tagged.interactions(steps);
   const server = isTagged(state) && SERVERS.includes(state['server']) ? (state['server'] as ResponsesServer) : undefined;
   const items = responsesState(state, server);
   if (items) return objects(items) ? tagged.responses(items, server) : undefined;

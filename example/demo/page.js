@@ -61,7 +61,7 @@ function connectionRow(c) {
   name.textContent = c.label;
   const meta = document.createElement('div');
   meta.className = 'conn-meta';
-  meta.textContent = [authLabel(c), { responses: 'Responses API', gemini: 'Gemini API' }[c.protocol] ?? '', c.model || 'no model yet', c.keyHint].filter(Boolean).join(' · ');
+  meta.textContent = [authLabel(c), { responses: 'Responses API', gemini: 'Gemini API', interactions: 'Interactions API' }[c.protocol] ?? '', c.model || 'no model yet', c.keyHint].filter(Boolean).join(' · ');
   text.append(name, meta);
 
   const actions = document.createElement('div');
