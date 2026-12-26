@@ -3,6 +3,18 @@
 All notable changes to this package. It follows [semantic versioning](https://semver.org);
 while on 0.x, a breaking change bumps the minor version.
 
+## 0.1.21
+
+- **OpenRouter models keep their reasoning between turns.** OpenRouter returns it as `reasoning_details` and asks for it
+  back when the model has called a tool; it was read and never sent. It is now kept in `providerState` and replayed, to
+  OpenRouter only. If the provider behind says it cannot take it, the request is sent again without it.
+- **`reasoning: 'off'` works on OpenRouter's models that always reason** (Claude Sonnet and Opus 5.6, Gemini 3.8 Flash,
+  Kimi, MiniMax, GLM and others): the request was refused, and the turn failed. The model is now asked for the least it
+  takes.
+- `reasoning: 'on'` turns reasoning on at OpenRouter for the models that do not reason by default, such as Mistral's; it
+  sent nothing.
+- `providerState.chatCompletions` takes the details as a third argument, and `readProviderState` returns them.
+
 ## 0.1.20
 
 - **Google's Interactions API, as the protocol `interactions`**, and the Gemini preset speaks it: Google recommends it

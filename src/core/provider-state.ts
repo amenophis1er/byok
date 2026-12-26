@@ -75,6 +75,18 @@ export function deepseekReasoning(state: unknown): string | undefined {
   return texts?.join('') || undefined;
 }
 
+/**
+ * The `reasoning_details` of a turn OpenRouter answered, whole and in order:
+ * the thinking with its signature, or encrypted, that the model behind it
+ * reads back. Undefined when the state has none, or a list with anything but
+ * objects in it.
+ */
+export function openrouterReasoning(state: unknown): Array<Record<string, unknown>> | undefined {
+  if (!isTagged(state) || state.protocol !== 'chat-completions' || !Array.isArray(state['reasoningDetails'])) return undefined;
+  const details = state['reasoningDetails'] as unknown[];
+  return details.length > 0 && objects(details) ? details : undefined;
+}
+
 /** The Responses API's output items of a turn (reasoning with its encrypted content, messages, function calls), to send back as its input to `server`: the state written under that protocol by that server, else nothing (a server this version does not know included). */
 export function responsesState(state: unknown, server?: ResponsesServer): Array<Record<string, unknown>> | undefined {
   if (isTagged(state)) return state.protocol === 'responses' && state['server'] === server && Array.isArray(state['items']) ? (state['items'] as Array<Record<string, unknown>>) : undefined;
@@ -91,7 +103,7 @@ export type ProviderState =
   | { protocol: 'anthropic'; blocks: Array<Record<string, unknown>> }
   | { protocol: 'gemini'; parts: Array<Record<string, unknown>> }
   | { protocol: 'interactions'; steps: Array<Record<string, unknown>> }
-  | { protocol: 'chat-completions'; extraContent: Record<string, unknown>; /** The turn's reasoning, kept for DeepSeek alone, which asks for it back. */ reasoningContent?: string }
+  | { protocol: 'chat-completions'; extraContent: Record<string, unknown>; /** The turn's reasoning, kept for DeepSeek alone, which asks for it back. */ reasoningContent?: string; /** OpenRouter's `reasoning_details` for the turn, sent back to it alone. */ reasoningDetails?: Array<Record<string, unknown>> }
   | { protocol: 'responses'; items: Array<Record<string, unknown>>; /** Set on what Meta, xAI or DeepSeek wrote: replayed to that one only, and nothing else is. */ server?: ResponsesServer };
 
 /**
@@ -104,8 +116,10 @@ export const tagged = {
   anthropic: (blocks: Array<Record<string, unknown>>): ProviderState => ({ protocol: 'anthropic', blocks }),
   gemini: (parts: Array<Record<string, unknown>>): ProviderState => ({ protocol: 'gemini', parts }),
   interactions: (steps: Array<Record<string, unknown>>): ProviderState => ({ protocol: 'interactions', steps }),
-  /** `reasoningContent` for a turn DeepSeek answered. */
-  chatCompletions: (extraContent: Record<string, unknown>, reasoningContent?: string): ProviderState => ({ protocol: 'chat-completions', extraContent, ...(reasoningContent ? { reasoningContent } : {}) }),
+  /** `reasoningContent` for a turn DeepSeek answered, `reasoningDetails` for one OpenRouter did. */
+  chatCompletions: (extraContent: Record<string, unknown>, reasoningContent?: string, reasoningDetails?: Array<Record<string, unknown>>): ProviderState => ({
+    protocol: 'chat-completions', extraContent, ...(reasoningContent ? { reasoningContent } : {}), ...(reasoningDetails?.length ? { reasoningDetails } : {}),
+  }),
   /** `server` for a turn Meta (`'meta'`), xAI (`'xai'`) or DeepSeek (`'deepseek'`) answered. */
   responses: (items: Array<Record<string, unknown>>, server?: ResponsesServer): ProviderState => ({ protocol: 'responses', items, ...(server ? { server } : {}) }),
 };
@@ -129,7 +143,7 @@ export function readProviderState(state: unknown): ProviderState | undefined {
   const items = responsesState(state, server);
   if (items) return objects(items) ? tagged.responses(items, server) : undefined;
   if (isTagged(state) ? state.protocol === 'chat-completions' && isObject(state['extraContent']) : isObject(state) && isObject(state['extraContent'])) {
-    return tagged.chatCompletions(chatCompletionsState(state), isTagged(state) ? deepseekReasoning(state) : undefined);
+    return tagged.chatCompletions(chatCompletionsState(state), isTagged(state) ? deepseekReasoning(state) : undefined, openrouterReasoning(state));
   }
   return undefined;
 }

@@ -172,7 +172,8 @@ export type ProviderState = {
 } | {
     protocol: 'chat-completions';
     extraContent: Record<string, unknown>; /** The turn's reasoning, kept for DeepSeek alone, which asks for it back. */
-    reasoningContent?: string;
+    reasoningContent?: string; /** OpenRouter's `reasoning_details` for the turn, sent back to it alone. */
+    reasoningDetails?: Array<Record<string, unknown>>;
 } | {
     protocol: 'responses';
     items: Array<Record<string, unknown>>; /** Set on what Meta, xAI or DeepSeek wrote: replayed to that one only, and nothing else is. */
@@ -184,7 +185,7 @@ export const providerState: {
     anthropic: (blocks: Array<Record<string, unknown>>) => ProviderState;
     gemini: (parts: Array<Record<string, unknown>>) => ProviderState;
     interactions: (steps: Array<Record<string, unknown>>) => ProviderState;
-    chatCompletions: (extraContent: Record<string, unknown>, reasoningContent?: string) => ProviderState;
+    chatCompletions: (extraContent: Record<string, unknown>, reasoningContent?: string, reasoningDetails?: Array<Record<string, unknown>>) => ProviderState;
     responses: (items: Array<Record<string, unknown>>, server?: ResponsesServer) => ProviderState;
 };
 
