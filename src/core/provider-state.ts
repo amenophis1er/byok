@@ -46,9 +46,16 @@ export function chatCompletionsState(state: unknown): Record<string, unknown> {
   return {};
 }
 
-/** The Responses API's output items of a turn (reasoning with its encrypted content, messages, function calls), to send back as its input: the state written under that protocol, else nothing. */
-export function responsesState(state: unknown): Array<Record<string, unknown>> | undefined {
-  if (isTagged(state)) return state.protocol === 'responses' && Array.isArray(state['items']) ? (state['items'] as Array<Record<string, unknown>>) : undefined;
+/**
+ * A server whose Responses items only it can read back: the encrypted
+ * reasoning in them is its own, of no use to another and an error to some.
+ * Named in the state for Meta; absent for the others.
+ */
+export type ResponsesServer = 'meta';
+
+/** The Responses API's output items of a turn (reasoning with its encrypted content, messages, function calls), to send back as its input to `server`: the state written under that protocol by that server, else nothing (a server this version does not know included). */
+export function responsesState(state: unknown, server?: ResponsesServer): Array<Record<string, unknown>> | undefined {
+  if (isTagged(state)) return state.protocol === 'responses' && state['server'] === server && Array.isArray(state['items']) ? (state['items'] as Array<Record<string, unknown>>) : undefined;
   return undefined;
 }
 
@@ -61,7 +68,7 @@ export type ProviderState =
   | { protocol: 'anthropic'; blocks: Array<Record<string, unknown>> }
   | { protocol: 'gemini'; parts: Array<Record<string, unknown>> }
   | { protocol: 'chat-completions'; extraContent: Record<string, unknown> }
-  | { protocol: 'responses'; items: Array<Record<string, unknown>> };
+  | { protocol: 'responses'; items: Array<Record<string, unknown>>; /** Set on what Meta wrote: replayed to Meta only, and nothing else is. */ server?: ResponsesServer };
 
 /**
  * The constructors of a `providerState`, for a host that keeps its own
@@ -73,7 +80,8 @@ export const tagged = {
   anthropic: (blocks: Array<Record<string, unknown>>): ProviderState => ({ protocol: 'anthropic', blocks }),
   gemini: (parts: Array<Record<string, unknown>>): ProviderState => ({ protocol: 'gemini', parts }),
   chatCompletions: (extraContent: Record<string, unknown>): ProviderState => ({ protocol: 'chat-completions', extraContent }),
-  responses: (items: Array<Record<string, unknown>>): ProviderState => ({ protocol: 'responses', items }),
+  /** `server: 'meta'` for a turn Meta answered. */
+  responses: (items: Array<Record<string, unknown>>, server?: ResponsesServer): ProviderState => ({ protocol: 'responses', items, ...(server ? { server } : {}) }),
 };
 
 /** Every element an object: what a list of blocks, parts or items must be for the reader to vouch for it. */
@@ -89,8 +97,9 @@ export function readProviderState(state: unknown): ProviderState | undefined {
   if (blocks) return objects(blocks) ? { protocol: 'anthropic', blocks } : undefined;
   const parts = geminiState(state);
   if (parts) return objects(parts) ? { protocol: 'gemini', parts } : undefined;
-  const items = responsesState(state);
-  if (items) return objects(items) ? { protocol: 'responses', items } : undefined;
+  const server = isTagged(state) && state['server'] === 'meta' ? 'meta' : undefined;
+  const items = responsesState(state, server);
+  if (items) return objects(items) ? tagged.responses(items, server) : undefined;
   if (isTagged(state) ? state.protocol === 'chat-completions' && isObject(state['extraContent']) : isObject(state) && isObject(state['extraContent'])) {
     return { protocol: 'chat-completions', extraContent: chatCompletionsState(state) };
   }

@@ -91,6 +91,7 @@ export interface OpenAiCompatiblePreset {
 export const OPENAI_COMPATIBLE_PRESETS: OpenAiCompatiblePreset[] = [
   { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', keyUrl: 'https://platform.openai.com/api-keys', defaultModel: 'gpt-5.5' },
   { id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', protocol: 'gemini', keyUrl: 'https://aistudio.google.com/apikey' },
+  { id: 'meta', label: 'Meta', baseUrl: 'https://api.meta.ai/v1', protocol: 'responses', keyUrl: 'https://dev.meta.ai/', defaultModel: 'muse-spark-1.3' },
   { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', keyUrl: 'https://openrouter.ai/settings/keys' },
   { id: 'vercel-ai-gateway', label: 'Vercel AI Gateway', baseUrl: 'https://ai-gateway.vercel.sh/v1', keyUrl: 'https://vercel.com/dashboard' },
   { id: 'cloudflare-workers-ai', label: 'Cloudflare Workers AI', baseUrl: 'https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1', keyUrl: 'https://dash.cloudflare.com/profile/api-tokens', fields: [{ name: 'account_id', label: 'Account ID' }] },
@@ -354,7 +355,7 @@ export interface AIServerTool {
   type: 'web_search';
   /** The most searches one turn may run (Anthropic). */
   maxUses?: number;
-  /** Only results from these domains (Anthropic, OpenAI). One of the two lists, not both. */
+  /** Only results from these domains (Anthropic, OpenAI; Meta refuses either list). One of the two lists, not both. */
   allowedDomains?: string[];
   /** Never results from these domains (Anthropic, OpenAI). */
   blockedDomains?: string[];
@@ -444,7 +445,7 @@ export interface AIChatRequest {
    * reads 90% less). The other providers cache the prefix on their own.
    */
   cacheConversation?: boolean;
-  /** OpenAI's `prompt_cache_key`: routes requests with the same key to the same cache. Sent on Chat Completions and Responses to OpenAI, and to the ChatGPT backend; left out elsewhere. */
+  /** OpenAI's `prompt_cache_key`: routes requests with the same key to the same cache. Sent on Chat Completions and Responses to OpenAI and Meta, and to the ChatGPT backend; left out elsewhere. */
   cacheKey?: string;
   /** Whole-request timeout, default 120000 ms; `0` turns it off in the core (the worker keeps 120 s for the token refresh, and none for the turn). */
   timeoutMs?: number;

@@ -162,7 +162,7 @@ function retryInfo(json: Record<string, unknown> | undefined): number | undefine
 /**
  * The wait in the body of a named limit: ChatGPT's `resets_in_seconds` or,
  * sent alone, its `resets_at` (epoch seconds), or the words "try again in
- * 1h2m3s" / "retry in 20.5s".
+ * 1h2m3s" / "retry in 20.5s" / "retry after 15 seconds".
  */
 function bodyWait(json: Record<string, unknown> | undefined, body: string, now: number): number | undefined {
   const error = (json?.['error'] ?? json) as Record<string, unknown> | undefined;
@@ -172,7 +172,10 @@ function bodyWait(json: Record<string, unknown> | undefined, body: string, now: 
   const at = error?.['resets_at'] ?? json?.['resets_at'];
   if (typeof at === 'number' && Number.isFinite(at) && at >= 0 && at < 1e11) return Math.max(0, Math.ceil(at * 1000 - now));
   const words = /\b(?:try again|retry)\s+(?:again\s+)?in\s+(\d+(?:\.\d+)?(?:ms|s|m|h)(?:\s*\d+(?:\.\d+)?(?:ms|s|m))*)\b/i.exec(messageOf(json, body));
-  return words ? duration(words[1]) : undefined;
+  if (words) return duration(words[1]);
+  // Meta's words: "Please retry after 15 seconds."
+  const after = /\bretry after\s+(\d{1,9}(?:\.\d{1,9})?)\s*s(?:ec(?:ond)?s?)?\b/i.exec(messageOf(json, body));
+  return after ? Math.ceil(Number(after[1]) * 1000) : undefined;
 }
 
 /** The provider's message: `error.message`, a string `error`, `message`, else the whole body. */

@@ -9,6 +9,7 @@
     "https://api.anthropic.com/*",
     "https://api.openai.com/*",
     "https://ollama.com/*",
+    "https://api.meta.ai/*",
     "https://openrouter.ai/*",
     "https://claude.com/*",
     "https://platform.claude.com/*",

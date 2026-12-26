@@ -6,7 +6,7 @@
  * Request: `tools: [{type: "function", function: {name, description,
  * parameters}}]`, `parallel_tool_calls: false` unless asked otherwise, and
  * `stream_options: {include_usage: true}` for token counts (the caller retries
- * without either field when a server rejects it). OpenAI's own API takes
+ * without either field when a server rejects it). OpenAI's own API and Meta's take
  * `max_completion_tokens`; everyone else takes `max_tokens`.
  *
  * Response: SSE of `chat.completion.chunk`s. Tool calls arrive as fragments
@@ -28,7 +28,7 @@ import { chatCompletionsState, tagged } from './provider-state.js';
 import { GEMINI_SIGNATURE_PLACEHOLDER, checksSignatures } from './chat-gemini.js';
 import { endedEarly, streamFailure } from './failure.js';
 import { functionTools, webSearchTool } from './tools.js';
-import { isOpenAi } from './http.js';
+import { isMeta, isOpenAi } from './http.js';
 
 /** What an assistant turn carries back: each tool call's `extra_content`, by call id. */
 interface OpenAiState {
@@ -129,11 +129,15 @@ function hasSignature(extra: unknown): boolean {
 /** Optional request fields a server has rejected, to leave out of the retry. */
 export type OptionalField = 'parallel_tool_calls' | 'stream_options' | 'prompt_cache_key' | 'reasoning_effort' | 'think';
 
+/** Meta's hosted reasoning models, a gateway's `meta/` before the name or not; not the open weights (Muse Glimmer, Muse Spark Open), whose servers decide. */
+const MUSE = /^(?:[^/]+\/)?muse-(?:wonder|spark|ember)-\d/;
+
 /**
  * The least reasoning an OpenAI model takes, for `reasoning: 'off'`: `none`
  * from GPT-5.1 on, `minimal` on GPT-5, `low` on the Codex models and the
- * o-series (which take nothing less). Nothing for a model not known to
- * reason, which would refuse the field.
+ * o-series (which take nothing less); `minimal` on Meta's Muse models, which
+ * refuse `none` and reason at `high` or `max` when nothing is sent. Nothing
+ * for a model not known to reason, which would refuse the field.
  */
 export function lowestEffort(model: string): 'none' | 'minimal' | 'low' | undefined {
   const id = model.toLowerCase();
@@ -143,6 +147,7 @@ export function lowestEffort(model: string): 'none' | 'minimal' | 'low' | undefi
   if (/^gpt-5\.\d/.test(id) || /^gpt-(?:[6-9]|\d{2})(?:[-.]|$)/.test(id)) return 'none';
   if (/^gpt-5(?:-|$)/.test(id)) return 'minimal';
   if (/^o\d(?:-|$)/.test(id)) return 'low';
+  if (MUSE.test(id)) return 'minimal';
   return undefined;
 }
 
@@ -157,19 +162,20 @@ export function openaiBody(req: AIChatRequest, model: string, base: string, omit
   if (webSearchTool(req)) throw new Error('This server speaks Chat Completions, which has no web search tool: leave the web_search tool out for it.'); // chat() skips the protocol first; this guards a direct caller
   const tools = functionTools(req).map((tool) => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.inputSchema } }));
   const openai = isOpenAi(base);
+  const meta = isMeta(base);
   // Google's OpenAI-compatible root (the Gemini API, or Vertex, global or regional: `us-central1-aiplatform…`) serving a model that
   // checks thought signatures: the replay needs the placeholder.
   const google = /(^|\.)generativelanguage\.googleapis\.com$|(^|[.-])aiplatform\.googleapis\.com$/i.test(safeHost(base)) && checksSignatures(model);
   return {
     model,
     stream: true,
-    [openai ? 'max_completion_tokens' : 'max_tokens']: req.maxTokens ?? OPENAI_DEFAULT_MAX_TOKENS,
+    [openai || meta ? 'max_completion_tokens' : 'max_tokens']: req.maxTokens ?? OPENAI_DEFAULT_MAX_TOKENS,
     messages: openaiMessages(req.system, req.messages, google),
     ...(tools.length > 0 ? { tools } : {}),
     ...(tools.length > 0 && !omit.has('parallel_tool_calls') ? { parallel_tool_calls: req.parallelToolCalls === true } : {}),
     ...(!omit.has('stream_options') ? { stream_options: { include_usage: true } } : {}),
-    // OpenAI's own fields; another server that refuses one gets the request again without it.
-    ...(req.cacheKey && openai && !omit.has('prompt_cache_key') ? { prompt_cache_key: req.cacheKey } : {}),
+    // OpenAI's own field, which Meta takes too; another server that refuses one gets the request again without it.
+    ...(req.cacheKey && (openai || meta) && !omit.has('prompt_cache_key') ? { prompt_cache_key: req.cacheKey } : {}),
     ...(effort(req.reasoning, model, openai, omit)),
     // Ollama's own switch beside it: `reasoning: 'off'` turns a thinking model's thinking off there, `'on'` on; its levels have no Ollama equivalent.
     ...((req.reasoning === 'off' || req.reasoning === 'on') && isOllama(base) && !omit.has('think') ? { think: req.reasoning === 'on' } : {}),
@@ -192,14 +198,14 @@ function effort(reasoning: AIChatRequest['reasoning'], model: string, openai: bo
 
 /**
  * The least a model takes on a server that is not OpenAI's, for `off`: an
- * OpenAI model's own least (a gateway's `openai/gpt-5.1`, with the vendor
+ * OpenAI or Muse model's own least (a gateway's `openai/gpt-5.1`, with the vendor
  * prefix read past; nothing where OpenAI takes nothing), `low` on gpt-oss,
  * `none` for the rest — what turns a thinking model's thinking off where the
  * server honours the field (Ollama, Google's compatible root).
  */
 export function lowestEffortElsewhere(model: string): 'none' | 'minimal' | 'low' | undefined {
   const bare = model.toLowerCase().replace(/^[^/]+\//, '');
-  if (/^gpt-|^o\d(?:-|$)/.test(bare)) return /gpt-oss/.test(bare) ? 'low' : lowestEffort(bare);
+  if (/^gpt-|^o\d(?:-|$)/.test(bare) || MUSE.test(bare)) return /gpt-oss/.test(bare) ? 'low' : lowestEffort(bare);
   return 'none';
 }
 

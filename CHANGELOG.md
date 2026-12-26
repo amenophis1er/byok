@@ -3,6 +3,22 @@
 All notable changes to this package. It follows [semantic versioning](https://semver.org);
 while on 0.x, a breaking change bumps the minor version.
 
+## 0.1.17
+
+- **Meta's Model API** (`api.meta.ai`): a `meta` preset with an API key, on the Responses API. Muse Wonder, Muse Spark
+  and Muse Ember, with tools, images, PDFs, web search, reasoning summaries and reasoning kept between turns.
+  `listModels` leaves out Meta's image, video, speech and segmentation models, and the model facts know the three
+  families (`muse-…`, or `meta/muse-…` by name). Meta offers no sign-in to other apps, so there is none here.
+- `reasoning: 'off'` sends `minimal` to those models, on any Responses or Chat Completions server: they refuse `none`, and sent nothing
+  they reason at `high` or `max`.
+- A Responses turn cut off while it was still reasoning is replayed without that reasoning: the API documents a
+  reasoning item that nothing follows as an error.
+- `providerState` of a turn Meta answered carries `server: 'meta'` and is replayed to Meta only; one from another
+  Responses server is not replayed to Meta. Either way the turn is rebuilt from its text and tool calls.
+- A stream ended by `server_shutting_down`, `service_overloaded` or `backend_unavailable` before any output is
+  `retryable`, and a wait worded "retry after 15 seconds" is read. Meta's 504 (`gateway_timeout`), which the same request
+  would meet again, is not.
+
 ## 0.1.16
 
 - An OpenAI model that takes function tools on the Responses API only moves over to it again: OpenAI reworded its

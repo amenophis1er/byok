@@ -15,7 +15,7 @@
 
 import type { ModelCapabilities, ModelInfo } from '../types.js';
 import type { Connection } from './connection.js';
-import { isOpenAi } from './http.js';
+import { isMeta, isOpenAi } from './http.js';
 
 /** The fields of a `ModelInfo` beyond its id and name. */
 export type ModelFacts = Omit<ModelInfo, 'id' | 'name'>;
@@ -90,6 +90,16 @@ const GEMINI_ANY: Rule[] = [...GEMINI, [/^gemini-(?!1\.|1-|2\.0-|2-0-|exp-)/, { 
 /** Not chat models: the image (Nano Banana included), speech, live, audio, video (Omni), embedding, robotics and computer-use variants. */
 const NOT_CHAT = /image|nano-banana|tts|audio|live|omni|embedding|robotics|computer-use/i;
 
+/**
+ * Meta's hosted reasoning models, as their pages say (dev.meta.ai/docs, read
+ * 2026-12-26): a 1,048,576-token window, shared by the input and the output.
+ * Only Muse Ember's page gives an output cap; the others say nothing of it.
+ */
+const MUSE: Rule[] = [
+  [/^muse-ember-1(?:\.\d+)?(?:-|$)/, { contextWindow: 1_048_576, maxOutputTokens: 524_288, capabilities: ALL }],
+  [/^muse-(?:wonder|spark)-1(?:\.\d+)?(?:-|$)/, { contextWindow: 1_048_576, capabilities: ALL }],
+];
+
 /** The first rule's facts, as a fresh copy: a caller editing what it got does not edit the table. */
 function first(rules: Rule[], id: string): ModelFacts {
   const facts = rules.find(([pattern]) => pattern.test(id))?.[1];
@@ -98,7 +108,7 @@ function first(rules: Rule[], id: string): ModelFacts {
 
 /**
  * A model id as the tables spell it: without a gateway's routing prefix
- * (`anthropic/`, `openai/`, `google/`, `models/`), a Bedrock prefix and
+ * (`anthropic/`, `openai/`, `google/`, `meta/`, `models/`), a Bedrock prefix and
  * version (`us.anthropic.claude-sonnet-4-5-20250929-v1:0`), with a Vertex
  * date joined (`claude-opus-4-1@20250805`), with a dotted Claude version
  * hyphenated (`claude-opus-5.5` → `claude-opus-5-5`, `claude-3.5-sonnet` →
@@ -109,7 +119,7 @@ export function modelName(id: string): { id: string; million: boolean } {
   let out = id.trim();
   const million = /(?:\[1m\]|-1m|:1m)$/i.test(out);
   out = out.replace(/(?:\[1m\]|-1m|:1m)$/i, '');
-  out = out.replace(/^(?:anthropic|openai|google|models)\//, '');
+  out = out.replace(/^(?:anthropic|openai|google|meta|models)\//, '');
   out = out.replace(/^(?:[a-z]{2,6}\.)?anthropic\./, '').replace(/-v\d+(?::\d+)?$/, '');
   out = out.replace(/@(\d{8})$/, '-$1');
   out = out.replace(/^(claude(?:-[a-z]+)?-\d+)\.(\d+)(?=-|$)/, '$1-$2');
@@ -132,7 +142,7 @@ function geminiTableFacts(id: string, any = false): ModelFacts {
 /**
  * What the tables know about a model by its name alone, whichever server
  * serves it: the routing prefix and long-context suffix read, the family
- * chosen from the name (`claude-`, `gpt-` / `o1`…`o9`, `gemini-`). Nothing
+ * chosen from the name (`claude-`, `gpt-` / `o1`…`o9`, `gemini-`, `muse-`). Nothing
  * for a name the tables do not know, so a host's own default applies.
  */
 export function knownModelInfoByName(id: string): ModelFacts {
@@ -140,6 +150,7 @@ export function knownModelInfoByName(id: string): ModelFacts {
   if (/^claude-/.test(plain)) return claudeFacts(id);
   if (/^(?:gpt-|chatgpt-|o[1-9](?:-|$))/.test(plain)) return first(GPT, plain);
   if (/^gemini-/.test(plain)) return geminiTableFacts(id, true);
+  if (/^muse-/.test(plain)) return first(MUSE, plain);
   return {};
 }
 
@@ -149,7 +160,7 @@ const hostOf = (baseUrl: string): string => {
 
 /**
  * What the tables say about `id` on this connection: Anthropic's for an
- * Anthropic connection, OpenAI's for ChatGPT and api.openai.com, both by id
+ * Anthropic connection, OpenAI's for ChatGPT and api.openai.com, Meta's for api.meta.ai, all by id
  * for an OpenCode sign-in (which serves each lab's models under their own
  * ids), Google's for its OpenAI-compatible root. Nothing for other servers:
  * their listing is the source, or nothing — `knownModelInfoByName` answers
@@ -163,6 +174,7 @@ export function knownModelInfo(conn: Pick<Connection, 'kind' | 'baseUrl' | 'issu
     if (conn.issuer === 'opencode') return knownModelInfoByName(id);
     const host = hostOf(conn.baseUrl);
     if (isOpenAi(conn.baseUrl)) return first(GPT, plain);
+    if (isMeta(conn.baseUrl)) return first(MUSE, plain);
     // Google's OpenAI-compatible root lists no limits; the table says them.
     if (host === 'generativelanguage.googleapis.com') return geminiTableFacts(id);
   }
