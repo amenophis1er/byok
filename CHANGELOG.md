@@ -3,6 +3,22 @@
 All notable changes to this package. It follows [semantic versioning](https://semver.org);
 while on 0.x, a breaking change bumps the minor version.
 
+## 0.1.18
+
+- **The xAI preset speaks the Responses API**, where Grok keeps its reasoning between turns and searches the web; xAI
+  calls its Chat Completions deprecated. A connection already saved stays on Chat Completions until it is saved again
+  with `protocol: 'responses'`; a turn that asks it for a web search goes to Responses. `api.grok.com`, xAI's new
+  address, is known as xAI's; the preset keeps `api.x.ai`, which saved keys are bound to.
+- **`blockedDomains` is honoured by xAI.** It has its own name for the list (`excluded_domains`), and searched the
+  blocked domains without a word when given OpenAI's.
+- `providerState` of a turn xAI answered on the Responses API carries `server: 'xai'` and is replayed to xAI only, which
+  refuses reasoning it did not encrypt. A state kept from before is not replayed there: the turn is rebuilt from its text
+  and tool calls.
+- `reasoning: 'off'` sends Grok its least (`none` on 4.3, `low` from 4.5 on), where it went out as nothing on Responses,
+  or was refused and dropped on Chat Completions, and ran at `high`. Grok 4.20, which refuses every level, is sent none.
+- `cacheKey` goes to xAI, `listModels` leaves out its image, video and voice models, and the model facts know Grok 4.3 to
+  4.7.
+
 ## 0.1.17
 
 - **Meta's Model API** (`api.meta.ai`): a `meta` preset with an API key, on the Responses API. Muse Wonder, Muse Spark

@@ -171,7 +171,7 @@ export type ProviderState = {
     extraContent: Record<string, unknown>;
 } | {
     protocol: 'responses';
-    items: Array<Record<string, unknown>>; /** Set on what Meta wrote: replayed to Meta only, and nothing else is. */
+    items: Array<Record<string, unknown>>; /** Set on what Meta or xAI wrote: replayed to that one only, and nothing else is. */
     server?: ResponsesServer;
 };
 
@@ -213,7 +213,7 @@ export interface RequestOptions {
 }
 
 // @public
-export type ResponsesServer = 'meta';
+export type ResponsesServer = 'meta' | 'xai';
 
 // @public (undocumented)
 export interface RetryNotice {

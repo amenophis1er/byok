@@ -10,6 +10,7 @@
     "https://api.openai.com/*",
     "https://ollama.com/*",
     "https://api.meta.ai/*",
+    "https://api.x.ai/*",
     "https://openrouter.ai/*",
     "https://claude.com/*",
     "https://platform.claude.com/*",
