@@ -23,7 +23,7 @@ import type { SseEvent } from './sse.js';
 import type { ChatEventSink } from './events.js';
 import { endedEarly, streamFailure } from './failure.js';
 import { bodyRateLimit, type RateLimit } from './rate-limit.js';
-import { lowestEffort } from './chat-openai.js';
+import { lowestEffort, refusesEffort } from './chat-openai.js';
 import { responsesState, tagged, type ResponsesServer } from './provider-state.js';
 import { approximateLocation, functionTools, webSearchTool } from './tools.js';
 
@@ -54,8 +54,8 @@ function withoutDanglingReasoning(items: Item[]): Item[] {
 }
 
 /**
- * The history as Responses input items. For Meta (`server`), only a turn it
- * wrote is replayed as its items; and text rebuilt before a call is marked
+ * The history as Responses input items. For Meta and xAI (`server`), only a
+ * turn it wrote is replayed as its items; for Meta, text rebuilt before a call is marked
  * `commentary`, as Meta's docs ask: a final answer followed by a call is
  * documented as an error, though not refused on 2026-12-26.
  */
@@ -97,13 +97,15 @@ export function codexInput(messages: AIMessage[], server?: ResponsesServer): Ite
 /**
  * The request body. The Codex backend refuses `max_output_tokens`; a standard
  * Responses endpoint takes it. `cacheKey` sends OpenAI's `prompt_cache_key`:
- * for OpenAI itself, Meta and the Codex backend (as the Codex CLI does), not
+ * for OpenAI itself, Meta, xAI and the Codex backend (as the Codex CLI does), not
  * another server. `server` is as in `codexInput`. `reasoning: 'off'` sends the least
  * effort the model takes (`lowestEffort`); on the Codex backend, whose
  * accepted levels are not published, `low`, which every model there takes.
  */
 export function codexBody(req: AIChatRequest, model: string, { maxOutputTokens = false, cacheKey = false, codex = false, server }: { maxOutputTokens?: boolean; cacheKey?: boolean; codex?: boolean; server?: ResponsesServer } = {}): Record<string, unknown> {
-  const off = req.reasoning === 'off' ? (codex ? 'low' : lowestEffort(model)) : undefined;
+  // A model that takes no effort is asked for the summary alone.
+  const reasoning = req.reasoning && req.reasoning !== 'off' && refusesEffort(model) ? 'on' : req.reasoning;
+  const off = reasoning === 'off' ? (codex ? 'low' : lowestEffort(model)) : undefined;
   return {
     model, store: false, stream: true,
     instructions: req.system || 'You are a helpful assistant.',
@@ -113,11 +115,11 @@ export function codexBody(req: AIChatRequest, model: string, { maxOutputTokens =
     // Nothing is stored server-side, so the reasoning's encrypted content is always asked for, to replay; a level asks for the effort and a summary too.
     include: ['reasoning.encrypted_content'],
     // `on`: the summary with no effort, the model's own default.
-    ...(req.reasoning === 'on' ? { reasoning: { summary: 'auto' } } : req.reasoning && req.reasoning !== 'off' ? { reasoning: { effort: req.reasoning, summary: 'auto' } } : off ? { reasoning: { effort: off } } : {}),
+    ...(reasoning === 'on' ? { reasoning: { summary: 'auto' } } : reasoning && reasoning !== 'off' ? { reasoning: { effort: reasoning, summary: 'auto' } } : off ? { reasoning: { effort: off } } : {}),
     ...(req.tools?.length ? {
       tools: [
         ...functionTools(req).map((tool) => ({ type: 'function', name: tool.name, description: tool.description, parameters: tool.inputSchema, strict: false })),
-        ...(webSearchTool(req) ? [webSearchItem(webSearchTool(req)!)] : []),
+        ...(webSearchTool(req) ? [webSearchItem(webSearchTool(req)!, server)] : []),
       ],
       tool_choice: 'auto',
       parallel_tool_calls: req.parallelToolCalls === true,
@@ -125,12 +127,12 @@ export function codexBody(req: AIChatRequest, model: string, { maxOutputTokens =
   };
 }
 
-/** The Responses API's web search tool, with the domain list and location given. */
-function webSearchItem(tool: AIServerTool): Item {
+/** The Responses API's web search tool, with the domain list and location given. xAI has its own name for the blocked list, and searches those domains all the same when given OpenAI's. */
+function webSearchItem(tool: AIServerTool, server?: ResponsesServer): Item {
   const location = approximateLocation(tool);
   return {
     type: 'web_search',
-    ...(tool.allowedDomains?.length ? { filters: { allowed_domains: tool.allowedDomains } } : tool.blockedDomains?.length ? { filters: { blocked_domains: tool.blockedDomains } } : {}),
+    ...(tool.allowedDomains?.length ? { filters: { allowed_domains: tool.allowedDomains } } : tool.blockedDomains?.length ? { filters: { [server === 'xai' ? 'excluded_domains' : 'blocked_domains']: tool.blockedDomains } } : {}),
     ...(location ? { user_location: { type: 'approximate', ...location } } : {}),
   };
 }

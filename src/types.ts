@@ -98,7 +98,7 @@ export const OPENAI_COMPATIBLE_PRESETS: OpenAiCompatiblePreset[] = [
   { id: 'cloudflare-ai-gateway', label: 'Cloudflare AI Gateway', baseUrl: 'https://gateway.ai.cloudflare.com/v1/{account_id}/{gateway_id}/compat', keyUrl: 'https://dash.cloudflare.com/profile/api-tokens', fields: [{ name: 'account_id', label: 'Account ID' }, { name: 'gateway_id', label: 'Gateway ID' }] },
   { id: 'groq', label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', keyUrl: 'https://console.groq.com/keys', defaultModel: 'openai/gpt-oss-120b' },
   { id: 'mistral', label: 'Mistral', baseUrl: 'https://api.mistral.ai/v1', keyUrl: 'https://console.mistral.ai/api-keys', defaultModel: 'mistral-large-latest' },
-  { id: 'xai', label: 'xAI', baseUrl: 'https://api.x.ai/v1', keyUrl: 'https://console.x.ai' },
+  { id: 'xai', label: 'xAI', baseUrl: 'https://api.x.ai/v1', protocol: 'responses', keyUrl: 'https://console.x.ai', defaultModel: 'grok-4.7' },
   { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', keyUrl: 'https://platform.deepseek.com/api_keys', defaultModel: 'deepseek-chat' },
   { id: 'together', label: 'Together AI', baseUrl: 'https://api.together.xyz/v1', keyUrl: 'https://api.together.ai/settings/api-keys' },
   { id: 'fireworks', label: 'Fireworks AI', baseUrl: 'https://api.fireworks.ai/inference/v1', keyUrl: 'https://app.fireworks.ai/settings/users/api-keys' },
@@ -355,9 +355,9 @@ export interface AIServerTool {
   type: 'web_search';
   /** The most searches one turn may run (Anthropic). */
   maxUses?: number;
-  /** Only results from these domains (Anthropic, OpenAI; Meta refuses either list). One of the two lists, not both. */
+  /** Only results from these domains (Anthropic, OpenAI, and xAI, which takes five at most; Meta refuses either list). One of the two lists, not both. */
   allowedDomains?: string[];
-  /** Never results from these domains (Anthropic, OpenAI). */
+  /** Never results from these domains (Anthropic, OpenAI, and xAI, which takes five at most). */
   blockedDomains?: string[];
   /** Where the user is, to localize results (Anthropic, OpenAI): any of city, region, a two-letter country code, an IANA timezone. */
   userLocation?: { city?: string; region?: string; country?: string; timezone?: string };
@@ -445,7 +445,7 @@ export interface AIChatRequest {
    * reads 90% less). The other providers cache the prefix on their own.
    */
   cacheConversation?: boolean;
-  /** OpenAI's `prompt_cache_key`: routes requests with the same key to the same cache. Sent on Chat Completions and Responses to OpenAI and Meta, and to the ChatGPT backend; left out elsewhere. */
+  /** OpenAI's `prompt_cache_key`: routes requests with the same key to the same cache. Sent on Chat Completions and Responses to OpenAI, Meta and xAI, and to the ChatGPT backend; left out elsewhere. */
   cacheKey?: string;
   /** Whole-request timeout, default 120000 ms; `0` turns it off in the core (the worker keeps 120 s for the token refresh, and none for the turn). */
   timeoutMs?: number;

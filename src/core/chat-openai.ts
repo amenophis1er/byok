@@ -28,7 +28,7 @@ import { chatCompletionsState, tagged } from './provider-state.js';
 import { GEMINI_SIGNATURE_PLACEHOLDER, checksSignatures } from './chat-gemini.js';
 import { endedEarly, streamFailure } from './failure.js';
 import { functionTools, webSearchTool } from './tools.js';
-import { isMeta, isOpenAi } from './http.js';
+import { isMeta, isOpenAi, isXai } from './http.js';
 
 /** What an assistant turn carries back: each tool call's `extra_content`, by call id. */
 interface OpenAiState {
@@ -132,11 +132,23 @@ export type OptionalField = 'parallel_tool_calls' | 'stream_options' | 'prompt_c
 /** Meta's hosted reasoning models, a gateway's `meta/` before the name or not; not the open weights (Muse Glimmer, Muse Spark Open), whose servers decide. */
 const MUSE = /^(?:[^/]+\/)?muse-(?:wonder|spark|ember)-\d/;
 
+/** xAI's Grok models by what they take, a gateway's `xai/` or `x-ai/` before the name or not. */
+const GROK = /^(?:[^/]+\/)?grok-/;
+const GROK_OFF = /^(?:[^/]+\/)?grok-4\.3(?:-|$)/;
+const GROK_LOW = /^(?:[^/]+\/)?grok-(?:build|4\.[5-9]|[5-9]|\d{2})(?:[-.]|$)/;
+
+/** Whether a model refuses any effort, whatever the level: Grok 4.20, but for its multi-agent variant (whose effort is how many agents run). */
+export function refusesEffort(model: string): boolean {
+  return /^(?:[^/]+\/)?grok-4\.20(?:-|$)/i.test(model) && !/multi-agent/i.test(model);
+}
+
 /**
  * The least reasoning an OpenAI model takes, for `reasoning: 'off'`: `none`
  * from GPT-5.1 on, `minimal` on GPT-5, `low` on the Codex models and the
  * o-series (which take nothing less); `minimal` on Meta's Muse models, which
- * refuse `none` and reason at `high` or `max` when nothing is sent. Nothing
+ * refuse `none` and reason at `high` or `max` when nothing is sent; `none`
+ * on Grok 4.3 and `low` on the later ones, which refuse it (xAI runs
+ * `minimal` as `low`, and says so in its answer). Nothing
  * for a model not known to reason, which would refuse the field.
  */
 export function lowestEffort(model: string): 'none' | 'minimal' | 'low' | undefined {
@@ -148,6 +160,8 @@ export function lowestEffort(model: string): 'none' | 'minimal' | 'low' | undefi
   if (/^gpt-5(?:-|$)/.test(id)) return 'minimal';
   if (/^o\d(?:-|$)/.test(id)) return 'low';
   if (MUSE.test(id)) return 'minimal';
+  if (GROK_OFF.test(id)) return 'none';
+  if (GROK_LOW.test(id)) return 'low';
   return undefined;
 }
 
@@ -163,6 +177,7 @@ export function openaiBody(req: AIChatRequest, model: string, base: string, omit
   const tools = functionTools(req).map((tool) => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.inputSchema } }));
   const openai = isOpenAi(base);
   const meta = isMeta(base);
+  const xai = isXai(base);
   // Google's OpenAI-compatible root (the Gemini API, or Vertex, global or regional: `us-central1-aiplatform…`) serving a model that
   // checks thought signatures: the replay needs the placeholder.
   const google = /(^|\.)generativelanguage\.googleapis\.com$|(^|[.-])aiplatform\.googleapis\.com$/i.test(safeHost(base)) && checksSignatures(model);
@@ -174,8 +189,8 @@ export function openaiBody(req: AIChatRequest, model: string, base: string, omit
     ...(tools.length > 0 ? { tools } : {}),
     ...(tools.length > 0 && !omit.has('parallel_tool_calls') ? { parallel_tool_calls: req.parallelToolCalls === true } : {}),
     ...(!omit.has('stream_options') ? { stream_options: { include_usage: true } } : {}),
-    // OpenAI's own field, which Meta takes too; another server that refuses one gets the request again without it.
-    ...(req.cacheKey && (openai || meta) && !omit.has('prompt_cache_key') ? { prompt_cache_key: req.cacheKey } : {}),
+    // OpenAI's own field, which Meta and xAI take too; another server that refuses one gets the request again without it.
+    ...(req.cacheKey && (openai || meta || xai) && !omit.has('prompt_cache_key') ? { prompt_cache_key: req.cacheKey } : {}),
     ...(effort(req.reasoning, model, openai, omit)),
     // Ollama's own switch beside it: `reasoning: 'off'` turns a thinking model's thinking off there, `'on'` on; its levels have no Ollama equivalent.
     ...((req.reasoning === 'off' || req.reasoning === 'on') && isOllama(base) && !omit.has('think') ? { think: req.reasoning === 'on' } : {}),
@@ -191,21 +206,21 @@ export function openaiBody(req: AIChatRequest, model: string, base: string, omit
  * any model, a server that refuses the field being asked again without it.
  */
 function effort(reasoning: AIChatRequest['reasoning'], model: string, openai: boolean, omit: ReadonlySet<OptionalField>): Record<string, unknown> {
-  if (!reasoning || reasoning === 'on' || omit.has('reasoning_effort')) return {};
+  if (!reasoning || reasoning === 'on' || omit.has('reasoning_effort') || refusesEffort(model)) return {};
   const value = reasoning === 'off' ? (openai ? lowestEffort(model) : lowestEffortElsewhere(model)) : reasoning;
   return value ? { reasoning_effort: value } : {};
 }
 
 /**
  * The least a model takes on a server that is not OpenAI's, for `off`: an
- * OpenAI or Muse model's own least (a gateway's `openai/gpt-5.1`, with the vendor
+ * OpenAI, Muse or Grok model's own least (a gateway's `openai/gpt-5.1`, with the vendor
  * prefix read past; nothing where OpenAI takes nothing), `low` on gpt-oss,
  * `none` for the rest — what turns a thinking model's thinking off where the
  * server honours the field (Ollama, Google's compatible root).
  */
 export function lowestEffortElsewhere(model: string): 'none' | 'minimal' | 'low' | undefined {
   const bare = model.toLowerCase().replace(/^[^/]+\//, '');
-  if (/^gpt-|^o\d(?:-|$)/.test(bare) || MUSE.test(bare)) return /gpt-oss/.test(bare) ? 'low' : lowestEffort(bare);
+  if (/^gpt-|^o\d(?:-|$)/.test(bare) || MUSE.test(bare) || GROK.test(bare)) return /gpt-oss/.test(bare) ? 'low' : lowestEffort(bare);
   return 'none';
 }
 
@@ -219,7 +234,8 @@ export function rejectedField(status: number, body: string): OptionalField | und
   if (/parallel_tool_calls/i.test(body)) return 'parallel_tool_calls';
   if (/stream_options|include_usage/i.test(body)) return 'stream_options';
   if (/prompt_cache_key/i.test(body)) return 'prompt_cache_key';
-  if (/reasoning_effort/i.test(body)) return 'reasoning_effort';
+  // xAI writes it `reasoningEffort`.
+  if (/reasoning_?effort/i.test(body)) return 'reasoning_effort';
   if (/\bthink\b/i.test(body)) return 'think';
   return undefined;
 }

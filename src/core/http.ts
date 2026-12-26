@@ -39,6 +39,11 @@ export function isMeta(baseUrl: string): boolean {
   try { return /(^|\.)api\.meta\.ai\.?$/.test(new URL(apiRoot(baseUrl)).hostname); } catch { return false; }
 }
 
+/** Whether requests to a base URL reach xAI's own API: `api.x.ai`, `api.grok.com` (its name since 2026), or a region under either. */
+export function isXai(baseUrl: string): boolean {
+  try { return /(^|\.)api\.(?:x\.ai|grok\.com)\.?$/.test(new URL(apiRoot(baseUrl)).hostname); } catch { return false; }
+}
+
 /**
  * Auth headers for one request; may also edit the URL (a device-key
  * signature adds `ts` to the query).

@@ -241,6 +241,14 @@ What it guarantees:
   in its own CLI, Muse Code, only. `reasoning: 'off'` asks for `minimal`, the
   least these models take; with nothing asked, Muse Spark reasons at `high`,
   Muse Wonder and Muse Ember at `max`.
+- **xAI's Grok models.** The xAI preset speaks `responses` too: xAI calls its
+  Chat Completions deprecated, and only the Responses API there keeps Grok's
+  reasoning between turns and searches the web. A connection saved with the
+  preset before 0.1.18 stays on Chat Completions until it is saved again with
+  `protocol: 'responses'`; it moves over for a turn that searches the web.
+  `api.x.ai` and `api.grok.com` are both known as xAI. Images are JPEG, PNG or
+  WebP. `reasoning: 'off'` is `none` on Grok 4.3 and `low`, the least they
+  take, on 4.5 and later; Grok 4.20 takes no level and is sent none.
 - **ChatGPT subscription too.** A ChatGPT Plus/Pro connection (signed
   in with the device code) talks to OpenAI's Codex backend — the Responses API
   — with the same tools: calls and results become `function_call` /
@@ -270,9 +278,9 @@ What it guarantees:
   blocks builds the state with `providerState.anthropic(blocks)` (`.gemini`,
   `.chatCompletions`, `.responses`) and reads one back with
   `readProviderState(state)`, which says the protocol and what it holds.
-  Meta's turns are marked as its own (`providerState.responses(items, 'meta')`):
-  the reasoning in them is encrypted for it alone, so between Meta and another
-  Responses server a turn is replayed from its text and tool calls too;
+  Meta's and xAI's turns are marked as their own (`providerState.responses(items, 'meta')`,
+  `'xai'`): the reasoning in them is encrypted for that server alone, so between it and
+  another Responses server a turn is replayed from its text and tool calls too;
   the shapes are part of the API.
 - **Pinned connection.** With `connectionId` + `connectionRevision`, a deleted
   or edited connection fails the call instead of sending the conversation to a
@@ -377,7 +385,7 @@ summaries at the provider's own default, no effort or budget named
 (Anthropic: adaptive with no effort, or the medium budget; Responses: the
 summary alone; Gemini: `includeThoughts`; Ollama: `think: true`; OpenAI's
 Chat Completions: nothing). `'off'` sends each family's least: OpenAI's
-`none` (GPT-5.1 on), `minimal` (GPT-5, and Meta's Muse models) or `low` (Codex models, o-series;
+`none` (GPT-5.1 on), `minimal` (GPT-5, and Meta's Muse models), `low` (Grok 4.5 on) or `low` (Codex models, o-series;
 nothing on the Pro models; and everything on the ChatGPT backend, whose
 accepted levels are not published), nothing for a model not known to
 reason. A Chat Completions server that is not OpenAI's gets
@@ -397,13 +405,13 @@ says. `result.model` is the model that answered, as the provider named it.
 To cache the conversation rather than only the system prompt and tools, set
 `cacheConversation: true` on the request (Anthropic puts a breakpoint on the
 last message; the others cache the prefix on their own), and `cacheKey` to
-route OpenAI and Meta requests with the same key to the same cache.
+route OpenAI, Meta and xAI requests with the same key to the same cache.
 
 A listed model carries what is known about it — `contextWindow`,
 `maxOutputTokens`, `capabilities: { tools?, images?, pdf? }` — from the
 listing where it says (Anthropic since the Claude 5 generation, Gemini,
-OpenRouter, vLLM, Workers AI, the Codex catalog's context window) or a built-in table of the Anthropic, OpenAI
-and Muse families, and nothing where nothing is
+OpenRouter, vLLM, Workers AI, the Codex catalog's context window) or a built-in table of the Anthropic, OpenAI,
+Muse and Grok families, and nothing where nothing is
 known. Ask about one model without listing them all:
 
 ```ts
@@ -547,6 +555,7 @@ only), and `tabs.create` works without a permission.
   "https://api.openai.com/*",
   "https://ollama.com/*",
   "https://api.meta.ai/*",
+  "https://api.x.ai/*",
   "https://openrouter.ai/*",
   "https://claude.com/*",          // Claude subscription consent
   "https://platform.claude.com/*", // Claude subscription token endpoint

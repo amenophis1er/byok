@@ -16,10 +16,10 @@ import { CODEX_RESPONSES_URL, codexBody, codexFailure, codexHttpError, codexResu
 import { readSse } from './sse.js';
 import { withClaudeCodeSystem } from './anthropic-oauth.js';
 import { CODEX_ORIGINATOR } from './openai-oauth.js';
-import { ANTHROPIC_BASE, ANTHROPIC_VERSION, HttpError, anthropicHeaders, apiRoot, describeHttpText, errMessage, failureSource, fetchOf, isMeta, isOpenAi, rateLimitFields, shortRateLimit, type ConnectionCredential, type Fetch, type RequestOptions } from './http.js';
+import { ANTHROPIC_BASE, ANTHROPIC_VERSION, HttpError, anthropicHeaders, apiRoot, describeHttpText, errMessage, failureSource, fetchOf, isMeta, isOpenAi, isXai, rateLimitFields, shortRateLimit, type ConnectionCredential, type Fetch, type RequestOptions } from './http.js';
 import { rateLimitOf } from './rate-limit.js';
 import { authorizerFor, protocolOf, tokenOf, type Connection } from './connection.js';
-import { anthropicState, withoutThinking } from './provider-state.js';
+import { anthropicState, withoutThinking, type ResponsesServer } from './provider-state.js';
 import { webSearchTool } from './tools.js';
 import type { ChatEventSink } from './events.js';
 
@@ -120,7 +120,7 @@ export async function chat(conn: Connection, credential: ConnectionCredential, r
     const ctx: Turn = { conn, credential, model, req, signal: controller.signal, fetch: fetchOf(options), idle, debug: options.debug, hint, onEvent };
 
     // Chat Completions has no web search tool: with one asked for, the turn skips that protocol for the next candidate (the
-    // Responses API, on OpenAI itself and Meta) and fails before any request when no other remains.
+    // Responses API, on OpenAI itself, Meta and xAI) and fails before any request when no other remains.
     const all = protocolCandidates(conn, model);
     const candidates = webSearchTool(req) ? all.filter((p) => p !== 'chat-completions') : all;
     if (candidates.length === 0) throw new Error(NO_WEB_SEARCH);
@@ -238,6 +238,9 @@ const learnedProtocols = new Map<string, Protocol>();
 const PROTOCOLS: readonly Protocol[] = ['chat-completions', 'anthropic', 'responses', 'gemini'];
 const learnKey = (conn: Connection, model: string) => `${conn.id ?? conn.baseUrl}:${model}`;
 
+/** The server at a base URL, when it is one whose Responses items are its own. */
+const responsesServer = (baseUrl: string): ResponsesServer | undefined => (isMeta(baseUrl) ? 'meta' : isXai(baseUrl) ? 'xai' : undefined);
+
 /** The protocols to try for a model on a connection, likeliest first. */
 export function protocolCandidates(conn: Connection, model: string): Protocol[] {
   const learned = learnedProtocols.get(learnKey(conn, model));
@@ -247,7 +250,7 @@ export function protocolCandidates(conn: Connection, model: string): Protocol[] 
     return [first, ...PROTOCOLS.filter((p) => p !== first)];
   }
   const saved = protocolOf(conn);
-  if (conn.kind === 'openai-compatible' && saved === 'chat-completions' && (isOpenAi(conn.baseUrl) || isMeta(conn.baseUrl))) {
+  if (conn.kind === 'openai-compatible' && saved === 'chat-completions' && (isOpenAi(conn.baseUrl) || responsesServer(conn.baseUrl))) {
     return learned === 'responses' ? ['responses'] : ['chat-completions', 'responses'];
   }
   return [saved];
@@ -469,8 +472,8 @@ async function responsesTurn(t: Turn): Promise<AIChatResult> {
         originator: conn.originator || CODEX_ORIGINATOR, 'openai-beta': 'responses=experimental',
       }
     : await authorizerFor(conn, credential)('POST', url);
-  const server = !codex && isMeta(conn.baseUrl) ? 'meta' : undefined;
-  const res = await post(t, url, headers, codexBody(req, t.model, { maxOutputTokens: !codex, cacheKey: codex || isOpenAi(conn.baseUrl) || server === 'meta', codex, server }));
+  const server = codex ? undefined : responsesServer(conn.baseUrl);
+  const res = await post(t, url, headers, codexBody(req, t.model, { maxOutputTokens: !codex, cacheKey: codex || isOpenAi(conn.baseUrl) || server !== undefined, codex, server }));
   if (!res.ok) {
     const text = await errorText(res);
     // ChatGPT's refusals in its own words; no protocol fall-through there, the Codex backend is Responses only.
