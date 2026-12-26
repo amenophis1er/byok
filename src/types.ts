@@ -89,7 +89,7 @@ export interface OpenAiCompatiblePreset {
  * user to fill in; `presetOf` matches a filled-in URL back to its preset.
  */
 export const OPENAI_COMPATIBLE_PRESETS: OpenAiCompatiblePreset[] = [
-  { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', keyUrl: 'https://platform.openai.com/api-keys', defaultModel: 'gpt-5.5' },
+  { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', protocol: 'responses', keyUrl: 'https://platform.openai.com/api-keys', defaultModel: 'gpt-5.5' },
   { id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', protocol: 'gemini', keyUrl: 'https://aistudio.google.com/apikey' },
   { id: 'meta', label: 'Meta', baseUrl: 'https://api.meta.ai/v1', protocol: 'responses', keyUrl: 'https://dev.meta.ai/', defaultModel: 'muse-spark-1.3' },
   { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', keyUrl: 'https://openrouter.ai/settings/keys' },
@@ -99,7 +99,7 @@ export const OPENAI_COMPATIBLE_PRESETS: OpenAiCompatiblePreset[] = [
   { id: 'groq', label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', keyUrl: 'https://console.groq.com/keys', defaultModel: 'openai/gpt-oss-120b' },
   { id: 'mistral', label: 'Mistral', baseUrl: 'https://api.mistral.ai/v1', keyUrl: 'https://console.mistral.ai/api-keys', defaultModel: 'mistral-large-latest' },
   { id: 'xai', label: 'xAI', baseUrl: 'https://api.x.ai/v1', protocol: 'responses', keyUrl: 'https://console.x.ai', defaultModel: 'grok-4.7' },
-  { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', keyUrl: 'https://platform.deepseek.com/api_keys', defaultModel: 'deepseek-chat' },
+  { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', protocol: 'responses', keyUrl: 'https://platform.deepseek.com/api_keys', defaultModel: 'deepseek-flash' },
   { id: 'together', label: 'Together AI', baseUrl: 'https://api.together.xyz/v1', keyUrl: 'https://api.together.ai/settings/api-keys' },
   { id: 'fireworks', label: 'Fireworks AI', baseUrl: 'https://api.fireworks.ai/inference/v1', keyUrl: 'https://app.fireworks.ai/settings/users/api-keys' },
   { id: 'cerebras', label: 'Cerebras', baseUrl: 'https://api.cerebras.ai/v1', keyUrl: 'https://cloud.cerebras.ai', defaultModel: 'gpt-oss-120b' },
@@ -211,7 +211,7 @@ export interface AISaveConnectionRequest {
   id?: string;
   kind: ProviderKind;
   /** openai-compatible only: the protocol the server speaks at `baseUrl`. Default 'chat-completions';
-   *  'responses' for OpenAI's own Responses API (`${baseUrl}/responses`); 'gemini' for the Gemini API
+   *  'responses' for OpenAI's own Responses API (`${baseUrl}/responses` (DeepSeek's without the `/v1`)); 'gemini' for the Gemini API
    *  (a base URL ending in `/openai`, Gemini's OpenAI-compatible root, is read as the root above it). */
   protocol?: Protocol;
   label: string;
@@ -355,9 +355,9 @@ export interface AIServerTool {
   type: 'web_search';
   /** The most searches one turn may run (Anthropic). */
   maxUses?: number;
-  /** Only results from these domains (Anthropic, OpenAI, and xAI, which takes five at most; Meta refuses either list). One of the two lists, not both. */
+  /** Only results from these domains (Anthropic, OpenAI, and xAI, which takes five at most; Meta refuses either list, and DeepSeek takes none: the turn fails). One of the two lists, not both. */
   allowedDomains?: string[];
-  /** Never results from these domains (Anthropic, OpenAI, and xAI, which takes five at most). */
+  /** Never results from these domains (Anthropic, OpenAI, and xAI, which takes five at most; not DeepSeek). */
   blockedDomains?: string[];
   /** Where the user is, to localize results (Anthropic, OpenAI): any of city, region, a two-letter country code, an IANA timezone. */
   userLocation?: { city?: string; region?: string; country?: string; timezone?: string };
@@ -515,7 +515,7 @@ export interface AIChatResult {
    * providers want a result for every call they are given back.
    */
   truncatedToolCall?: { id: string; name: string; raw: string };
-  /** The reasoning the provider showed — Anthropic's summarized thinking, a Responses reasoning summary, Gemini's thought summaries, a model's inline `<think>` text — when it showed any. Never the raw chain of thought. */
+  /** The reasoning the provider showed — Anthropic's summarized thinking, a Responses reasoning summary, Gemini's thought summaries, a model's inline `<think>` text — when it showed any. DeepSeek and some open models show the chain of thought itself; the others never do. */
   reasoning?: string;
   /**
    * Token counts, the same meaning on every provider: `inputTokens` is the

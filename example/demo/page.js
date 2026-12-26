@@ -293,9 +293,9 @@ function applyPreset() {
   }
   $('compat-optional').hidden = !p.keyOptional;
   $('compat-local').hidden = !/localhost:11434/.test(p.baseUrl);
-  // OpenAI serves both protocols; the others speak Chat Completions.
+  // OpenAI serves both protocols, the Responses API by default; the others speak their preset's.
   $('compat-responses-field').hidden = !/api\.openai\.com/.test(p.baseUrl);
-  $('compat-responses').checked = false;
+  $('compat-responses').checked = p.protocol === 'responses';
   resetCompatModels();
 }
 function resetCompatModels() {
@@ -358,7 +358,7 @@ $('compat-save').onclick = () => busy($('compat-save'), 'Connecting…', async (
   const apiKey = $('compat-key').value.trim();
   const preset = presets[Number($('compat-preset').value)];
   const label = preset.label === 'Custom' ? '' : preset.label;
-  const protocol = !$('compat-responses-field').hidden && $('compat-responses').checked ? 'responses' : (preset.protocol ?? 'chat-completions');
+  const protocol = $('compat-responses-field').hidden ? (preset.protocol ?? 'chat-completions') : $('compat-responses').checked ? 'responses' : 'chat-completions';
   const res = await ai.saveConnection({ kind: 'openai-compatible', protocol, label, baseUrl, model: compatModel(),
     apiKeyMode: apiKey ? 'set' : 'clear', apiKey, makeActive: true });
   if (!res.ok) return status(res.error, 'error');

@@ -3,6 +3,21 @@
 All notable changes to this package. It follows [semantic versioning](https://semver.org);
 while on 0.x, a breaking change bumps the minor version.
 
+## 0.1.19
+
+- **DeepSeek works with tools again.** It refuses a conversation with tools whose earlier turns come back without their
+  reasoning, which was read and never sent back. It is now kept in `providerState` and replayed, to DeepSeek only, on
+  both protocols; a turn without it goes with a blank in its place.
+- **The DeepSeek preset speaks the Responses API**, and its default model is `deepseek-flash`: `deepseek-chat`, which
+  DeepSeek announced the end of for 2026-07-24, still answered on 2026-12-26, as Flash without thinking. Web search there is DeepSeek's own
+  tool; with a domain list, which it does not take, the turn fails before any request. `reasoning: 'off'` turns thinking
+  off on both protocols, and the model facts know its models.
+- **The OpenAI preset speaks the Responses API**, which OpenAI recommends. A connection already saved stays on Chat
+  Completions, as does one saved without the preset's `protocol`.
+- On the Responses API, a request refused over encrypted reasoning, a reasoning effort or a reasoning summary is sent
+  again without it, as Chat Completions requests already were (never on ChatGPT). `maxTokens` under 16, the least OpenAI
+  takes there, is sent to it as 16.
+
 ## 0.1.18
 
 - **The xAI preset speaks the Responses API**, where Grok keeps its reasoning between turns and searches the web; xAI

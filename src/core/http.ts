@@ -44,6 +44,11 @@ export function isXai(baseUrl: string): boolean {
   try { return /(^|\.)api\.(?:x\.ai|grok\.com)\.?$/.test(new URL(apiRoot(baseUrl)).hostname); } catch { return false; }
 }
 
+/** Whether requests to a base URL reach DeepSeek's own API (`api.deepseek.com`). */
+export function isDeepSeek(baseUrl: string): boolean {
+  try { return /(^|\.)api\.deepseek\.com\.?$/.test(new URL(apiRoot(baseUrl)).hostname); } catch { return false; }
+}
+
 /**
  * Auth headers for one request; may also edit the URL (a device-key
  * signature adds `ts` to the query).

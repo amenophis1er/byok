@@ -168,10 +168,11 @@ export type ProviderState = {
     parts: Array<Record<string, unknown>>;
 } | {
     protocol: 'chat-completions';
-    extraContent: Record<string, unknown>;
+    extraContent: Record<string, unknown>; /** The turn's reasoning, kept for DeepSeek alone, which asks for it back. */
+    reasoningContent?: string;
 } | {
     protocol: 'responses';
-    items: Array<Record<string, unknown>>; /** Set on what Meta or xAI wrote: replayed to that one only, and nothing else is. */
+    items: Array<Record<string, unknown>>; /** Set on what Meta, xAI or DeepSeek wrote: replayed to that one only, and nothing else is. */
     server?: ResponsesServer;
 };
 
@@ -179,7 +180,7 @@ export type ProviderState = {
 export const providerState: {
     anthropic: (blocks: Array<Record<string, unknown>>) => ProviderState;
     gemini: (parts: Array<Record<string, unknown>>) => ProviderState;
-    chatCompletions: (extraContent: Record<string, unknown>) => ProviderState;
+    chatCompletions: (extraContent: Record<string, unknown>, reasoningContent?: string) => ProviderState;
     responses: (items: Array<Record<string, unknown>>, server?: ResponsesServer) => ProviderState;
 };
 
@@ -213,7 +214,7 @@ export interface RequestOptions {
 }
 
 // @public
-export type ResponsesServer = 'meta' | 'xai';
+export type ResponsesServer = 'meta' | 'xai' | 'deepseek';
 
 // @public (undocumented)
 export interface RetryNotice {

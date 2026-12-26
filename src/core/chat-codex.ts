@@ -24,7 +24,7 @@ import type { ChatEventSink } from './events.js';
 import { endedEarly, streamFailure } from './failure.js';
 import { bodyRateLimit, type RateLimit } from './rate-limit.js';
 import { lowestEffort, refusesEffort } from './chat-openai.js';
-import { responsesState, tagged, type ResponsesServer } from './provider-state.js';
+import { deepseekReasoning, responsesState, tagged, type ResponsesServer } from './provider-state.js';
 import { approximateLocation, functionTools, webSearchTool } from './tools.js';
 
 export const CODEX_RESPONSES_URL = 'https://chatgpt.com/backend-api/codex/responses';
@@ -53,11 +53,21 @@ function withoutDanglingReasoning(items: Item[]): Item[] {
   return from === -1 ? items : items.slice(0, from);
 }
 
+/** DeepSeek's reasoning as an input item: in the clear. */
+const plainReasoning = (text: string): Item => ({ type: 'reasoning', summary: [], content: [{ type: 'reasoning_text', text }] });
+
+/** Whether a reasoning item has text in the clear. */
+const hasPlainText = (item: Item): boolean => Array.isArray(item['content']) && item['content'].some((part: unknown) => !!(part as { text?: unknown } | null)?.text);
+
 /**
- * The history as Responses input items. For Meta and xAI (`server`), only a
+ * The history as Responses input items. For Meta, xAI and DeepSeek (`server`), only a
  * turn it wrote is replayed as its items; for Meta, text rebuilt before a call is marked
  * `commentary`, as Meta's docs ask: a final answer followed by a call is
- * documented as an error, though not refused on 2026-12-26.
+ * documented as an error, though not refused on 2026-12-26. DeepSeek's
+ * reasoning comes in the clear, encrypted beside it or not, and it asks for it
+ * back: it is replayed as it is, one kept under Chat Completions included. A
+ * turn with calls that has none gets a blank one, without which DeepSeek
+ * refuses the conversation (an empty one will not do).
  */
 export function codexInput(messages: AIMessage[], server?: ResponsesServer): Item[] {
   const items: Item[] = [];
@@ -83,8 +93,18 @@ export function codexInput(messages: AIMessage[], server?: ResponsesServer): Ite
     }
     // The turn's own output items when we have them (reasoning included), else rebuilt from text and calls.
     const own = responsesState(message.providerState, server);
-    // A reasoning item without its encrypted content cannot be found again under store: false; it is left out.
-    if (own) { items.push(...withoutDanglingReasoning(own.filter((item) => item['type'] !== 'reasoning' || typeof item['encrypted_content'] === 'string'))); continue; }
+    // A reasoning item without its encrypted content cannot be found again under store: false; it is left out. DeepSeek reads the plain text alone: an item without any is left out there.
+    const deepseek = server === 'deepseek';
+    if (own) {
+      const turn = withoutDanglingReasoning(own.filter((item) => item['type'] !== 'reasoning' || (deepseek ? hasPlainText(item) : typeof item['encrypted_content'] === 'string')));
+      if (deepseek && turn.some((item) => item['type'] === 'function_call') && !turn.some((item) => item['type'] === 'reasoning')) items.push(plainReasoning(' '));
+      items.push(...turn);
+      continue;
+    }
+    if (deepseek && (message.content || message.toolCalls?.length)) {
+      const kept = deepseekReasoning(message.providerState) ?? (message.toolCalls?.length ? ' ' : undefined);
+      if (kept) items.push(plainReasoning(kept));
+    }
     if (message.content) items.push({ type: 'message', role: 'assistant', ...(server === 'meta' && message.toolCalls?.length ? { phase: 'commentary' } : {}), content: [{ type: 'output_text', text: message.content }] });
     for (const call of message.toolCalls ?? []) {
       items.push({ type: 'function_call', call_id: call.id, name: call.name, arguments: call.argsError ? call.argsError.raw : JSON.stringify(call.args ?? {}) });
@@ -94,32 +114,56 @@ export function codexInput(messages: AIMessage[], server?: ResponsesServer): Ite
   return items;
 }
 
+/** Fields a Responses server has refused, to leave out of the retry: the encrypted reasoning asked for, the reasoning's summary, its effort. */
+export type ResponsesField = 'include' | 'summary' | 'effort';
+
+/**
+ * The optional field a 400 complains about, to retry without: OpenAI refuses
+ * encrypted reasoning and an effort on a model that does not reason, and a
+ * summary to an organization it has not verified.
+ */
+export function rejectedResponsesField(status: number, body: string): ResponsesField | undefined {
+  if (status !== 400) return undefined;
+  if (/encrypted content is not supported|reasoning\.encrypted_content/i.test(body)) return 'include';
+  if (/reasoning\.summary|reasoning summar/i.test(body)) return 'summary';
+  if (/reasoning[._]effort/i.test(body)) return 'effort';
+  return undefined;
+}
+
+/** Whether a request body carries the field. */
+export function carriesField(body: Record<string, unknown>, field: ResponsesField): boolean {
+  return field === 'include' ? 'include' in body : field in ((body['reasoning'] as object | undefined) ?? {});
+}
+
 /**
  * The request body. The Codex backend refuses `max_output_tokens`; a standard
  * Responses endpoint takes it. `cacheKey` sends OpenAI's `prompt_cache_key`:
  * for OpenAI itself, Meta, xAI and the Codex backend (as the Codex CLI does), not
  * another server. `server` is as in `codexInput`. `reasoning: 'off'` sends the least
  * effort the model takes (`lowestEffort`); on the Codex backend, whose
- * accepted levels are not published, `low`, which every model there takes.
+ * accepted levels are not published, `low`, which every model there takes; on
+ * DeepSeek `none`, which every model there takes too. Without the `omit`ted fields.
  */
-export function codexBody(req: AIChatRequest, model: string, { maxOutputTokens = false, cacheKey = false, codex = false, server }: { maxOutputTokens?: boolean; cacheKey?: boolean; codex?: boolean; server?: ResponsesServer } = {}): Record<string, unknown> {
+export function codexBody(req: AIChatRequest, model: string, { maxOutputTokens = false, cacheKey = false, codex = false, server, omit = new Set(), minOutputTokens = 0 }: { maxOutputTokens?: boolean; cacheKey?: boolean; codex?: boolean; server?: ResponsesServer; omit?: ReadonlySet<ResponsesField>; /** The least cap the server takes: a smaller one is raised to it. */ minOutputTokens?: number } = {}): Record<string, unknown> {
   // A model that takes no effort is asked for the summary alone.
   const reasoning = req.reasoning && req.reasoning !== 'off' && refusesEffort(model) ? 'on' : req.reasoning;
-  const off = reasoning === 'off' ? (codex ? 'low' : lowestEffort(model)) : undefined;
+  const off = reasoning === 'off' ? (codex ? 'low' : server === 'deepseek' ? 'none' : lowestEffort(model)) : undefined;
+  // `on`: the summary with no effort, the model's own default.
+  const effort = omit.has('effort') || reasoning === 'on' ? undefined : off ?? (reasoning === 'off' ? undefined : reasoning);
+  const summary = !!reasoning && reasoning !== 'off' && !omit.has('summary');
   return {
     model, store: false, stream: true,
     instructions: req.system || 'You are a helpful assistant.',
     input: codexInput(req.messages, server),
-    ...(maxOutputTokens && req.maxTokens ? { max_output_tokens: req.maxTokens } : {}),
+    ...(maxOutputTokens && req.maxTokens ? { max_output_tokens: Math.max(req.maxTokens, minOutputTokens) } : {}),
     ...(cacheKey && req.cacheKey ? { prompt_cache_key: req.cacheKey } : {}),
     // Nothing is stored server-side, so the reasoning's encrypted content is always asked for, to replay; a level asks for the effort and a summary too.
-    include: ['reasoning.encrypted_content'],
-    // `on`: the summary with no effort, the model's own default.
-    ...(reasoning === 'on' ? { reasoning: { summary: 'auto' } } : reasoning && reasoning !== 'off' ? { reasoning: { effort: reasoning, summary: 'auto' } } : off ? { reasoning: { effort: off } } : {}),
+    ...(omit.has('include') ? {} : { include: ['reasoning.encrypted_content'] }),
+    ...(effort || summary ? { reasoning: { ...(effort ? { effort } : {}), ...(summary ? { summary: 'auto' } : {}) } } : {}),
     ...(req.tools?.length ? {
       tools: [
         ...functionTools(req).map((tool) => ({ type: 'function', name: tool.name, description: tool.description, parameters: tool.inputSchema, strict: false })),
-        ...(webSearchTool(req) ? [webSearchItem(webSearchTool(req)!, server)] : []),
+        ...(webSearchTool(req) ? [webSearchItem(webSearchTool(req)!, model, server)] : []),
       ],
       tool_choice: 'auto',
       parallel_tool_calls: req.parallelToolCalls === true,
@@ -127,8 +171,17 @@ export function codexBody(req: AIChatRequest, model: string, { maxOutputTokens =
   };
 }
 
-/** The Responses API's web search tool, with the domain list and location given. xAI has its own name for the blocked list, and searches those domains all the same when given OpenAI's. */
-function webSearchItem(tool: AIServerTool, server?: ResponsesServer): Item {
+/**
+ * The Responses API's web search tool, with the domain list and location given. xAI has its own name for the blocked list, and
+ * searches those domains all the same when given OpenAI's.
+ * DeepSeek has its own tool, but for V4 Pro, which takes OpenAI's. Its own refuses a domain list and a location, and nothing says V4
+ * Pro's reads them: a list given fails the turn before any request, rather than search what the caller ruled out; a location is left out.
+ */
+function webSearchItem(tool: AIServerTool, model: string, server?: ResponsesServer): Item {
+  if (server === 'deepseek') {
+    if (tool.allowedDomains?.length || tool.blockedDomains?.length) throw new Error('DeepSeek\'s web search takes no domain list: leave allowedDomains and blockedDomains out for it.');
+    return { type: /^deepseek-v4-pro(?:-|$)/i.test(model) ? 'web_search' : 'deepseek_web_search' };
+  }
   const location = approximateLocation(tool);
   return {
     type: 'web_search',
@@ -267,7 +320,7 @@ export async function codexResult(events: AsyncIterable<SseEvent>, failure: (bod
           for (const part of item.content) {
             for (const note of Array.isArray(part?.annotations) ? part.annotations : []) {
               if (note?.type === 'url_citation' && typeof note.url === 'string' && !sources.has(note.url)) {
-                sources.set(note.url, { url: note.url, ...(typeof note.title === 'string' ? { title: note.title } : {}) });
+                sources.set(note.url, { url: note.url, ...(typeof note.title === 'string' && note.title ? { title: note.title } : {}) });
               }
             }
           }
@@ -296,7 +349,9 @@ export async function codexResult(events: AsyncIterable<SseEvent>, failure: (bod
           const cached = u.input_tokens_details?.cached_tokens;
           const reasoned = u.output_tokens_details?.reasoning_tokens;
           usage = { inputTokens: u.input_tokens, outputTokens: u.output_tokens, ...(typeof cached === 'number' ? { cacheReadTokens: cached } : {}), ...(typeof reasoned === 'number' ? { reasoningTokens: reasoned } : {}) };
-          if (searchCalls > 0) usage.webSearchRequests = searchCalls;
+          // DeepSeek's calls include the pages it opens; it counts its searches itself, and says nothing when there were none.
+          const searched = server === 'deepseek' ? u.server_tool_use?.tool_search : searchCalls;
+          if (typeof searched === 'number' && searched > 0) usage.webSearchRequests = searched;
         }
         incomplete = event['type'] === 'response.incomplete' || response.status === 'incomplete';
         if (typeof response.incomplete_details?.reason === 'string') incompleteReason = response.incomplete_details.reason;
