@@ -49,11 +49,25 @@ export function chatCompletionsState(state: unknown): Record<string, unknown> {
 /**
  * A server whose Responses items only it can read back: the encrypted
  * reasoning in them is its own, of no use to another and an error to some
- * (xAI refuses what it cannot decrypt). Named in the state for Meta and xAI;
- * absent for the others.
+ * (xAI refuses what it cannot decrypt), or in the clear and read by it alone
+ * (DeepSeek). Named in the state for Meta, xAI and DeepSeek; absent for the
+ * others.
  */
-export type ResponsesServer = 'meta' | 'xai';
-const SERVERS: readonly unknown[] = ['meta', 'xai'] satisfies ResponsesServer[];
+export type ResponsesServer = 'meta' | 'xai' | 'deepseek';
+const SERVERS: readonly unknown[] = ['meta', 'xai', 'deepseek'] satisfies ResponsesServer[];
+
+/**
+ * The reasoning of a turn DeepSeek answered, in the clear, from either
+ * protocol it was written under: DeepSeek refuses a conversation with tools
+ * whose earlier turns come back without it. Undefined when the state has none, or an empty one.
+ */
+export function deepseekReasoning(state: unknown): string | undefined {
+  if (!isTagged(state)) return undefined;
+  if (state.protocol === 'chat-completions') return typeof state['reasoningContent'] === 'string' && state['reasoningContent'] ? state['reasoningContent'] : undefined;
+  const items = responsesState(state, 'deepseek')?.filter((item) => isObject(item) && item['type'] === 'reasoning');
+  const texts = items?.flatMap((item) => (Array.isArray(item['content']) ? item['content'] : [])).map((part: unknown) => (isObject(part) && typeof part['text'] === 'string' ? part['text'] : ''));
+  return texts?.join('') || undefined;
+}
 
 /** The Responses API's output items of a turn (reasoning with its encrypted content, messages, function calls), to send back as its input to `server`: the state written under that protocol by that server, else nothing (a server this version does not know included). */
 export function responsesState(state: unknown, server?: ResponsesServer): Array<Record<string, unknown>> | undefined {
@@ -69,8 +83,8 @@ export function responsesState(state: unknown, server?: ResponsesServer): Array<
 export type ProviderState =
   | { protocol: 'anthropic'; blocks: Array<Record<string, unknown>> }
   | { protocol: 'gemini'; parts: Array<Record<string, unknown>> }
-  | { protocol: 'chat-completions'; extraContent: Record<string, unknown> }
-  | { protocol: 'responses'; items: Array<Record<string, unknown>>; /** Set on what Meta or xAI wrote: replayed to that one only, and nothing else is. */ server?: ResponsesServer };
+  | { protocol: 'chat-completions'; extraContent: Record<string, unknown>; /** The turn's reasoning, kept for DeepSeek alone, which asks for it back. */ reasoningContent?: string }
+  | { protocol: 'responses'; items: Array<Record<string, unknown>>; /** Set on what Meta, xAI or DeepSeek wrote: replayed to that one only, and nothing else is. */ server?: ResponsesServer };
 
 /**
  * The constructors of a `providerState`, for a host that keeps its own
@@ -81,8 +95,9 @@ export type ProviderState =
 export const tagged = {
   anthropic: (blocks: Array<Record<string, unknown>>): ProviderState => ({ protocol: 'anthropic', blocks }),
   gemini: (parts: Array<Record<string, unknown>>): ProviderState => ({ protocol: 'gemini', parts }),
-  chatCompletions: (extraContent: Record<string, unknown>): ProviderState => ({ protocol: 'chat-completions', extraContent }),
-  /** `server` for a turn Meta (`'meta'`) or xAI (`'xai'`) answered. */
+  /** `reasoningContent` for a turn DeepSeek answered. */
+  chatCompletions: (extraContent: Record<string, unknown>, reasoningContent?: string): ProviderState => ({ protocol: 'chat-completions', extraContent, ...(reasoningContent ? { reasoningContent } : {}) }),
+  /** `server` for a turn Meta (`'meta'`), xAI (`'xai'`) or DeepSeek (`'deepseek'`) answered. */
   responses: (items: Array<Record<string, unknown>>, server?: ResponsesServer): ProviderState => ({ protocol: 'responses', items, ...(server ? { server } : {}) }),
 };
 
@@ -103,7 +118,7 @@ export function readProviderState(state: unknown): ProviderState | undefined {
   const items = responsesState(state, server);
   if (items) return objects(items) ? tagged.responses(items, server) : undefined;
   if (isTagged(state) ? state.protocol === 'chat-completions' && isObject(state['extraContent']) : isObject(state) && isObject(state['extraContent'])) {
-    return { protocol: 'chat-completions', extraContent: chatCompletionsState(state) };
+    return tagged.chatCompletions(chatCompletionsState(state), isTagged(state) ? deepseekReasoning(state) : undefined);
   }
   return undefined;
 }

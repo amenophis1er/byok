@@ -7,7 +7,7 @@
  *
  * - Ollama Cloud: signs with the device key in ~/.ollama (from `ollama signin`).
  * - Anthropic / OpenAI / OpenRouter / Gemini: ANTHROPIC_API_KEY / OPENAI_API_KEY /
- *   OPENROUTER_API_KEY / GEMINI_API_KEY, and Meta: MODEL_API_KEY (its docs' name for it), xAI: XAI_API_KEY, each skipped when unset. Models via SMOKE_*_MODEL.
+ *   OPENROUTER_API_KEY / GEMINI_API_KEY, and Meta: MODEL_API_KEY (its docs' name for it), xAI: XAI_API_KEY, DeepSeek: DEEPSEEK_API_KEY, each skipped when unset. Models via SMOKE_*_MODEL.
  *
  * Turn 1 must call the tool; turn 2 sends the tool result back and must answer
  * with text that uses it. Costs a few hundred tokens per provider.
@@ -89,6 +89,10 @@ for (const [name, protocol] of [['Meta (Responses)', 'responses'], ['Meta (Chat 
 for (const [name, protocol] of [['xAI (Responses)', 'responses'], ['xAI (Chat Completions)', undefined]]) {
   await run(name, env.XAI_API_KEY, () => roundTrip(name,
     turnOn({ kind: 'openai-compatible', protocol, baseUrl: 'https://api.x.ai/v1', model: env.SMOKE_XAI_MODEL ?? 'grok-4.7' }, env.XAI_API_KEY)));
+}
+for (const [name, protocol] of [['DeepSeek (Responses)', 'responses'], ['DeepSeek (Chat Completions)', undefined]]) {
+  await run(name, env.DEEPSEEK_API_KEY, () => roundTrip(name,
+    turnOn({ kind: 'openai-compatible', protocol, baseUrl: 'https://api.deepseek.com/v1', model: env.SMOKE_DEEPSEEK_MODEL ?? 'deepseek-flash' }, env.DEEPSEEK_API_KEY)));
 }
 await run('OpenRouter', env.OPENROUTER_API_KEY, () => roundTrip('OpenRouter',
   turnOn({ kind: 'openai-compatible', baseUrl: 'https://openrouter.ai/api/v1', model: env.SMOKE_OPENROUTER_MODEL ?? 'openai/gpt-5.5' }, env.OPENROUTER_API_KEY)));

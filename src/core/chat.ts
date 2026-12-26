@@ -12,11 +12,11 @@ import type { AIChatRequest, AIChatResult, AIFailure, Protocol } from '../types.
 import { anthropicBody, anthropicMessages, anthropicResult, claudeThinking } from './chat-anthropic.js';
 import { openaiBody, openaiResult, rejectedField, type OptionalField } from './chat-openai.js';
 import { geminiBody, geminiResult } from './chat-gemini.js';
-import { CODEX_RESPONSES_URL, codexBody, codexFailure, codexHttpError, codexResult } from './chat-codex.js';
+import { CODEX_RESPONSES_URL, carriesField, codexBody, codexFailure, codexHttpError, codexResult, rejectedResponsesField, type ResponsesField } from './chat-codex.js';
 import { readSse } from './sse.js';
 import { withClaudeCodeSystem } from './anthropic-oauth.js';
 import { CODEX_ORIGINATOR } from './openai-oauth.js';
-import { ANTHROPIC_BASE, ANTHROPIC_VERSION, HttpError, anthropicHeaders, apiRoot, describeHttpText, errMessage, failureSource, fetchOf, isMeta, isOpenAi, isXai, rateLimitFields, shortRateLimit, type ConnectionCredential, type Fetch, type RequestOptions } from './http.js';
+import { ANTHROPIC_BASE, ANTHROPIC_VERSION, HttpError, anthropicHeaders, apiRoot, describeHttpText, errMessage, failureSource, fetchOf, isDeepSeek, isMeta, isOpenAi, isXai, rateLimitFields, shortRateLimit, type ConnectionCredential, type Fetch, type RequestOptions } from './http.js';
 import { rateLimitOf } from './rate-limit.js';
 import { authorizerFor, protocolOf, tokenOf, type Connection } from './connection.js';
 import { anthropicState, withoutThinking, type ResponsesServer } from './provider-state.js';
@@ -120,7 +120,7 @@ export async function chat(conn: Connection, credential: ConnectionCredential, r
     const ctx: Turn = { conn, credential, model, req, signal: controller.signal, fetch: fetchOf(options), idle, debug: options.debug, hint, onEvent };
 
     // Chat Completions has no web search tool: with one asked for, the turn skips that protocol for the next candidate (the
-    // Responses API, on OpenAI itself, Meta and xAI) and fails before any request when no other remains.
+    // Responses API, on OpenAI itself, Meta, xAI and DeepSeek) and fails before any request when no other remains.
     const all = protocolCandidates(conn, model);
     const candidates = webSearchTool(req) ? all.filter((p) => p !== 'chat-completions') : all;
     if (candidates.length === 0) throw new Error(NO_WEB_SEARCH);
@@ -239,7 +239,17 @@ const PROTOCOLS: readonly Protocol[] = ['chat-completions', 'anthropic', 'respon
 const learnKey = (conn: Connection, model: string) => `${conn.id ?? conn.baseUrl}:${model}`;
 
 /** The server at a base URL, when it is one whose Responses items are its own. */
-const responsesServer = (baseUrl: string): ResponsesServer | undefined => (isMeta(baseUrl) ? 'meta' : isXai(baseUrl) ? 'xai' : undefined);
+const responsesServer = (baseUrl: string): ResponsesServer | undefined => (isMeta(baseUrl) ? 'meta' : isXai(baseUrl) ? 'xai' : isDeepSeek(baseUrl) ? 'deepseek' : undefined);
+
+/**
+ * DeepSeek's refusal of a conversation with tools in which an earlier turn came back without its reasoning: one from another
+ * provider, or saved before it was kept. A blank in its place is taken (2026-12-26); should it not be, the same request is with
+ * thinking off.
+ */
+const wantsReasoningBack = (conn: Connection, status: number, text: string): boolean => status === 400 && isDeepSeek(conn.baseUrl) && /reasoning_content|reasoning.{0,80}\bback\b/i.test(text);
+
+/** DeepSeek's docs give its Responses API at the root, without the `/v1` its Chat Completions is also served under. */
+const responsesUrl = (conn: Connection): string => `${isDeepSeek(conn.baseUrl) ? apiRoot(conn.baseUrl).replace(/\/v1$/, '') : apiRoot(conn.baseUrl)}/responses`;
 
 /** The protocols to try for a model on a connection, likeliest first. */
 export function protocolCandidates(conn: Connection, model: string): Protocol[] {
@@ -464,18 +474,35 @@ async function responsesTurn(t: Turn): Promise<AIChatResult> {
   const token = tokenOf(credential);
   if (codex && typeof credential === 'function') throw new Error('ChatGPT takes a token, not a request signer.');
   if (codex && !token) throw new Error(`The ChatGPT sign-in is missing.${t.hint}`);
-  const url = new URL(codex ? CODEX_RESPONSES_URL : `${apiRoot(conn.baseUrl)}/responses`);
-  const headers = codex
+  // Signed anew for each request: a signer may write into the URL.
+  const headersFor = async (url: URL): Promise<Record<string, string>> => codex
     ? {
         authorization: `Bearer ${token}`,
         ...(conn.accountId ? { 'chatgpt-account-id': conn.accountId } : {}),
         originator: conn.originator || CODEX_ORIGINATOR, 'openai-beta': 'responses=experimental',
       }
-    : await authorizerFor(conn, credential)('POST', url);
+    : authorizerFor(conn, credential)('POST', url);
   const server = codex ? undefined : responsesServer(conn.baseUrl);
-  const res = await post(t, url, headers, codexBody(req, t.model, { maxOutputTokens: !codex, cacheKey: codex || isOpenAi(conn.baseUrl) || server !== undefined, codex, server }));
-  if (!res.ok) {
+  const omit = new Set<ResponsesField>();
+  let asked = req;
+  let body: Record<string, unknown> = {};
+  const send = async () => {
+    const url = new URL(codex ? CODEX_RESPONSES_URL : responsesUrl(conn));
+    body = codexBody(asked, t.model, { maxOutputTokens: !codex, cacheKey: codex || isOpenAi(conn.baseUrl) || server === 'meta' || server === 'xai', codex, server, omit, minOutputTokens: isOpenAi(conn.baseUrl) ? 16 : 0 });
+    return post(t, url, await headersFor(url), body);
+  };
+  let res = await send();
+  while (!res.ok) {
     const text = await errorText(res);
+    // An optional field refused: the request again without it, once per field it carried, as on Chat Completions.
+    const field = codex ? undefined : rejectedResponsesField(res.status, text);
+    const again = field !== undefined && !omit.has(field) && carriesField(body, field);
+    const unthinking = !codex && asked.reasoning !== 'off' && wantsReasoningBack(conn, res.status, text);
+    if (again || unthinking) {
+      if (again) omit.add(field); else asked = { ...asked, reasoning: 'off' };
+      res = await send();
+      continue;
+    }
     // ChatGPT's refusals in its own words; no protocol fall-through there, the Codex backend is Responses only.
     throw codex ? new HttpError(res.status, codexHttpError(res.status, text), rateLimitOf(res.status, res.headers, text), failureSource(res, text, { message: false })) : httpError(res, text);
   }
@@ -512,9 +539,10 @@ async function chatCompletionsTurn(t: Turn): Promise<AIChatResult> {
   const authorize = authorizerFor(t.conn, t.credential);
   const omit = new Set<OptionalField>();
   let body: Record<string, unknown> = {};
+  let asked = t.req;
   const send = async () => {
     const url = new URL(`${base}/chat/completions`);
-    body = openaiBody(t.req, t.model, base, omit);
+    body = openaiBody(asked, t.model, base, omit);
     return post(t, url, await authorize('POST', url), body);
   };
   // A server that rejects an optional field gets the request again without it, once per field — only a field the request carried, not one its answer merely names.
@@ -522,6 +550,11 @@ async function chatCompletionsTurn(t: Turn): Promise<AIChatResult> {
   while (!res.ok) {
     const text = await errorText(res);
     const error = httpError(res, text);
+    if (asked.reasoning !== 'off' && wantsReasoningBack(t.conn, res.status, text)) {
+      asked = { ...asked, reasoning: 'off' };
+      res = await send();
+      continue;
+    }
     const field = rejectedField(res.status, text);
     const droppable = field !== undefined && !omit.has(field) && field in body;
     // The move to the Responses API comes before dropping a field: its refusal names `reasoning_effort` too, and the Responses API
@@ -532,7 +565,7 @@ async function chatCompletionsTurn(t: Turn): Promise<AIChatResult> {
     omit.add(field);
     res = await send();
   }
-  return openaiResult(readSse(bodyOf(t, res)), t.onEvent);
+  return openaiResult(readSse(bodyOf(t, res)), t.onEvent, { keepReasoning: isDeepSeek(t.conn.baseUrl) });
 }
 
 /* ── failures ────────────────────────────────────────────────────── */

@@ -11,6 +11,7 @@
     "https://ollama.com/*",
     "https://api.meta.ai/*",
     "https://api.x.ai/*",
+    "https://api.deepseek.com/*",
     "https://openrouter.ai/*",
     "https://claude.com/*",
     "https://platform.claude.com/*",

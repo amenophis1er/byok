@@ -24,11 +24,11 @@
 import type { AIChatRequest, AIChatResult, AIContentPart, AIMessage, AIStopReason, AIToolCall } from '../types.js';
 import type { SseEvent } from './sse.js';
 import type { ChatEventSink } from './events.js';
-import { chatCompletionsState, tagged } from './provider-state.js';
+import { chatCompletionsState, deepseekReasoning, tagged } from './provider-state.js';
 import { GEMINI_SIGNATURE_PLACEHOLDER, checksSignatures } from './chat-gemini.js';
 import { endedEarly, streamFailure } from './failure.js';
 import { functionTools, webSearchTool } from './tools.js';
-import { isMeta, isOpenAi, isXai } from './http.js';
+import { isDeepSeek, isMeta, isOpenAi, isXai } from './http.js';
 
 /** What an assistant turn carries back: each tool call's `extra_content`, by call id. */
 interface OpenAiState {
@@ -69,9 +69,11 @@ function userContent(content: string | AIContentPart[]): string | Array<Record<s
  * assistant turn's first call without a kept `thought_signature` gets
  * Google's placeholder in `extra_content`, as the native Gemini path adds
  * it: Gemini 3 over Google's OpenAI-compatible root refuses the replay
- * without one.
+ * without one. `deepseek` sends each turn's `reasoning_content` back, which
+ * DeepSeek refuses a conversation with tools without; empty for a turn that
+ * kept none (another provider's).
  */
-export function openaiMessages(system: string, messages: AIMessage[], placeholder = false): ChatMessage[] {
+export function openaiMessages(system: string, messages: AIMessage[], placeholder = false, deepseek = false): ChatMessage[] {
   const out: ChatMessage[] = system ? [{ role: 'system', content: system }] : [];
   // Tool messages cannot carry images or documents in Chat Completions: they
   // follow the tool results as one user message instead.
@@ -109,6 +111,7 @@ export function openaiMessages(system: string, messages: AIMessage[], placeholde
     out.push({
       role: 'assistant',
       content: message.content ?? (calls.length > 0 ? null : ''),
+      ...(deepseek ? { reasoning_content: deepseekReasoning(message.providerState) ?? '' } : {}),
       ...(calls.length > 0 ? {
         tool_calls: calls.map((call, i) => ({ id: call.id, type: 'function',
           function: { name: call.name, arguments: call.argsError ? call.argsError.raw : JSON.stringify(call.args ?? {}) },
@@ -178,6 +181,7 @@ export function openaiBody(req: AIChatRequest, model: string, base: string, omit
   const openai = isOpenAi(base);
   const meta = isMeta(base);
   const xai = isXai(base);
+  const deepseek = isDeepSeek(base);
   // Google's OpenAI-compatible root (the Gemini API, or Vertex, global or regional: `us-central1-aiplatform…`) serving a model that
   // checks thought signatures: the replay needs the placeholder.
   const google = /(^|\.)generativelanguage\.googleapis\.com$|(^|[.-])aiplatform\.googleapis\.com$/i.test(safeHost(base)) && checksSignatures(model);
@@ -185,13 +189,14 @@ export function openaiBody(req: AIChatRequest, model: string, base: string, omit
     model,
     stream: true,
     [openai || meta ? 'max_completion_tokens' : 'max_tokens']: req.maxTokens ?? OPENAI_DEFAULT_MAX_TOKENS,
-    messages: openaiMessages(req.system, req.messages, google),
+    messages: openaiMessages(req.system, req.messages, google, deepseek),
     ...(tools.length > 0 ? { tools } : {}),
     ...(tools.length > 0 && !omit.has('parallel_tool_calls') ? { parallel_tool_calls: req.parallelToolCalls === true } : {}),
     ...(!omit.has('stream_options') ? { stream_options: { include_usage: true } } : {}),
     // OpenAI's own field, which Meta and xAI take too; another server that refuses one gets the request again without it.
     ...(req.cacheKey && (openai || meta || xai) && !omit.has('prompt_cache_key') ? { prompt_cache_key: req.cacheKey } : {}),
-    ...(effort(req.reasoning, model, openai, omit)),
+    // DeepSeek has its own switch for `off` and `on`; its levels are `reasoning_effort`.
+    ...(deepseek && (req.reasoning === 'off' || req.reasoning === 'on') ? { thinking: { type: req.reasoning === 'off' ? 'disabled' : 'enabled' } } : effort(req.reasoning, model, openai, omit)),
     // Ollama's own switch beside it: `reasoning: 'off'` turns a thinking model's thinking off there, `'on'` on; its levels have no Ollama equivalent.
     ...((req.reasoning === 'off' || req.reasoning === 'on') && isOllama(base) && !omit.has('think') ? { think: req.reasoning === 'on' } : {}),
   };
@@ -308,7 +313,9 @@ export class ThinkSplitter {
   }
 }
 
-export async function openaiResult(events: AsyncIterable<SseEvent>, onEvent?: ChatEventSink): Promise<AIChatResult> {
+/** The Chat Completions stream, assembled into one turn. `keepReasoning` puts its `reasoning_content` in the state, as sent, for a server that asks for it back (DeepSeek). */
+export async function openaiResult(events: AsyncIterable<SseEvent>, onEvent?: ChatEventSink, { keepReasoning = false }: { keepReasoning?: boolean } = {}): Promise<AIChatResult> {
+  let reasoningContent = '';
   let text = '';
   let reasoning = '';
   const splitter = new ThinkSplitter((kind, delta) => {
@@ -352,6 +359,7 @@ export async function openaiResult(events: AsyncIterable<SseEvent>, onEvent?: Ch
     const delta = choice['delta'] ?? {};
     // Reasoning in its own field (DeepSeek's and OpenRouter's `reasoning_content` / `reasoning`), or inline in the text.
     const thought = typeof delta['reasoning_content'] === 'string' ? delta['reasoning_content'] : typeof delta['reasoning'] === 'string' ? delta['reasoning'] : '';
+    if (keepReasoning && typeof delta['reasoning_content'] === 'string') reasoningContent += delta['reasoning_content'];
     if (thought) { reasoning += thought; onEvent?.({ type: 'reasoning', delta: thought }); }
     if (typeof delta['content'] === 'string') splitter.push(delta['content']);
     for (const piece of delta['tool_calls'] ?? []) {
@@ -414,7 +422,7 @@ export async function openaiResult(events: AsyncIterable<SseEvent>, onEvent?: Ch
     ...(thoughts ? { reasoning: thoughts } : {}),
     ...(whole.length > 0 ? { toolCalls: whole } : {}),
     ...(cut ? { truncatedToolCall: cut } : {}),
-    ...(Object.keys(extraContent).length > 0 ? { providerState: tagged.chatCompletions(extraContent) } : {}),
+    ...(Object.keys(extraContent).length > 0 || reasoningContent ? { providerState: tagged.chatCompletions(extraContent, reasoningContent) } : {}),
     stopReason: runnable && toolCalls.length > 0 ? 'tool_use' : mapped,
     ...(model ? { model } : {}),
     ...(usage ? { usage } : {}),

@@ -95,7 +95,7 @@ import { createAiClient } from '@amenophis1er/byok/client';
 const ai = createAiClient({ prefix: 'myext' });
 
 const view = await ai.get();                       // redacted connections
-await ai.saveConnection({ kind: 'openai-compatible', label: '', baseUrl: 'https://api.openai.com/v1',
+await ai.saveConnection({ kind: 'openai-compatible', protocol: 'responses', label: '', baseUrl: 'https://api.openai.com/v1',
                           model: 'gpt-5.5', apiKeyMode: 'set', apiKey: 'sk-…', makeActive: true });
 const res = await ai.complete({ system: 'Be terse.', prompt: 'Hello' });
 if (res.ok) console.log(res.data);
@@ -227,7 +227,7 @@ What it guarantees:
   Responses API), `chat-completions` or `gemini` (the Gemini API). The kind
   picks it — Anthropic, ChatGPT, OpenAI-compatible — and an openai-compatible
   connection saved with another speaks that: `responses` for OpenAI's own
-  Responses API at `${baseUrl}/responses`, `gemini` for Google's
+  Responses API at `${baseUrl}/responses` (DeepSeek's without the `/v1`), `gemini` for Google's
   `models/{model}:streamGenerateContent` (the Gemini preset carries it; pass
   `preset.protocol` on save). An OpenCode sign-in speaks whichever each model
   is served on: Claude on Messages, GPT on Responses, Gemini on the Gemini API,
@@ -249,6 +249,23 @@ What it guarantees:
   `api.x.ai` and `api.grok.com` are both known as xAI. Images are JPEG, PNG or
   WebP. `reasoning: 'off'` is `none` on Grok 4.3 and `low`, the least they
   take, on 4.5 and later; Grok 4.20 takes no level and is sent none.
+- **OpenAI on the Responses API.** The OpenAI preset speaks `responses`,
+  which OpenAI recommends and where reasoning and tools work together. A
+  connection saved before 0.1.19 stays on Chat Completions, moving over for a
+  model or a turn that needs it, until it is saved again with
+  `protocol: 'responses'`. Save `'chat-completions'` for a model OpenAI serves
+  there only. A field the model or the
+  organization is refused (encrypted reasoning, an effort, a summary) is left
+  out and the request sent again.
+- **DeepSeek.** The preset speaks `responses` too. DeepSeek refuses a
+  conversation with tools whose earlier turns come back without their
+  reasoning, so it is kept in `providerState` and sent back, on Chat
+  Completions as well; a turn without it (from another provider, or saved
+  before 0.1.19) goes with a blank in its place, which DeepSeek takes. Web search is DeepSeek's own tool (OpenAI's on V4 Pro), and
+  beside your function tools DeepSeek refuses it with `reasoning: 'off'`, and
+  Flash may say it has no search (V4 Pro did search). It takes no domain list, so one given fails
+  before any request, and `userLocation` is not sent. `parallelToolCalls` has
+  no effect: DeepSeek always allows several.
 - **ChatGPT subscription too.** A ChatGPT Plus/Pro connection (signed
   in with the device code) talks to OpenAI's Codex backend — the Responses API
   — with the same tools: calls and results become `function_call` /
@@ -278,8 +295,8 @@ What it guarantees:
   blocks builds the state with `providerState.anthropic(blocks)` (`.gemini`,
   `.chatCompletions`, `.responses`) and reads one back with
   `readProviderState(state)`, which says the protocol and what it holds.
-  Meta's and xAI's turns are marked as their own (`providerState.responses(items, 'meta')`,
-  `'xai'`): the reasoning in them is encrypted for that server alone, so between it and
+  Meta's, xAI's and DeepSeek's turns are marked as their own (`providerState.responses(items, 'meta')`,
+  `'xai'`, `'deepseek'`): the reasoning in them is for that server alone, so between it and
   another Responses server a turn is replayed from its text and tool calls too;
   the shapes are part of the API.
 - **Pinned connection.** With `connectionId` + `connectionRevision`, a deleted
@@ -303,7 +320,7 @@ worker, which runs on it. Keys, storage and sign-in flows are yours.
 ```ts
 import { chat, listModels } from '@amenophis1er/byok/core';
 
-const conn = { kind: 'openai-compatible', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5.5' } as const;
+const conn = { kind: 'openai-compatible', protocol: 'responses', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5.5' } as const;
 const result = await chat(conn, process.env.OPENAI_API_KEY!, {
   system: 'You answer about the shop. Use the tool.',
   messages: [{ role: 'user', content: 'How much is the blue mug?' }],
@@ -411,7 +428,7 @@ A listed model carries what is known about it — `contextWindow`,
 `maxOutputTokens`, `capabilities: { tools?, images?, pdf? }` — from the
 listing where it says (Anthropic since the Claude 5 generation, Gemini,
 OpenRouter, vLLM, Workers AI, the Codex catalog's context window) or a built-in table of the Anthropic, OpenAI,
-Muse and Grok families, and nothing where nothing is
+Muse, Grok and DeepSeek families, and nothing where nothing is
 known. Ask about one model without listing them all:
 
 ```ts
@@ -556,6 +573,7 @@ only), and `tabs.create` works without a permission.
   "https://ollama.com/*",
   "https://api.meta.ai/*",
   "https://api.x.ai/*",
+  "https://api.deepseek.com/*",
   "https://openrouter.ai/*",
   "https://claude.com/*",          // Claude subscription consent
   "https://platform.claude.com/*", // Claude subscription token endpoint
