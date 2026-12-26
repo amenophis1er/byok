@@ -171,7 +171,8 @@ export type ProviderState = {
     extraContent: Record<string, unknown>;
 } | {
     protocol: 'responses';
-    items: Array<Record<string, unknown>>;
+    items: Array<Record<string, unknown>>; /** Set on what Meta wrote: replayed to Meta only, and nothing else is. */
+    server?: ResponsesServer;
 };
 
 // @public
@@ -179,7 +180,7 @@ export const providerState: {
     anthropic: (blocks: Array<Record<string, unknown>>) => ProviderState;
     gemini: (parts: Array<Record<string, unknown>>) => ProviderState;
     chatCompletions: (extraContent: Record<string, unknown>) => ProviderState;
-    responses: (items: Array<Record<string, unknown>>) => ProviderState;
+    responses: (items: Array<Record<string, unknown>>, server?: ResponsesServer) => ProviderState;
 };
 
 // @public
@@ -210,6 +211,9 @@ export interface RequestOptions {
     fetch?: Fetch;
     signal?: AbortSignal;
 }
+
+// @public
+export type ResponsesServer = 'meta';
 
 // @public (undocumented)
 export interface RetryNotice {

@@ -16,7 +16,7 @@ export type { ChatEvent, ChatEventSink } from './events.js';
 export { listModels, getModelInfo, workersAiAccount } from './models.js';
 export { knownModelInfo, knownModelInfoByName, modelName, type ModelFacts } from './model-info.js';
 export { protocolOf, type Connection } from './connection.js';
-export { stripProviderState, readProviderState, tagged as providerState, type ProviderState, type ProviderStateProtocol } from './provider-state.js';
+export { stripProviderState, readProviderState, tagged as providerState, type ProviderState, type ProviderStateProtocol, type ResponsesServer } from './provider-state.js';
 export { apiRoot, HttpError, type Authorizer, type ConnectionCredential, type Fetch, type RequestOptions } from './http.js';
 export { rateLimitOf, type HeaderSource, type RateLimit, type RateLimitQuota, type RateLimitWindow } from './rate-limit.js';
 export { withRetry, isNetworkFailure, type RetryOptions, type RetryNotice } from './retry.js';

@@ -34,6 +34,11 @@ export function isOpenAi(baseUrl: string): boolean {
   try { return /(^|\.)api\.openai\.com\.?$/.test(new URL(apiRoot(baseUrl)).hostname); } catch { return false; }
 }
 
+/** Whether requests to a base URL reach Meta's own Model API (`api.meta.ai`), read as `isOpenAi` reads OpenAI's. */
+export function isMeta(baseUrl: string): boolean {
+  try { return /(^|\.)api\.meta\.ai\.?$/.test(new URL(apiRoot(baseUrl)).hostname); } catch { return false; }
+}
+
 /**
  * Auth headers for one request; may also edit the URL (a device-key
  * signature adds `ts` to the query).

@@ -16,7 +16,7 @@ import { CODEX_RESPONSES_URL, codexBody, codexFailure, codexHttpError, codexResu
 import { readSse } from './sse.js';
 import { withClaudeCodeSystem } from './anthropic-oauth.js';
 import { CODEX_ORIGINATOR } from './openai-oauth.js';
-import { ANTHROPIC_BASE, ANTHROPIC_VERSION, HttpError, anthropicHeaders, apiRoot, describeHttpText, errMessage, failureSource, fetchOf, isOpenAi, rateLimitFields, shortRateLimit, type ConnectionCredential, type Fetch, type RequestOptions } from './http.js';
+import { ANTHROPIC_BASE, ANTHROPIC_VERSION, HttpError, anthropicHeaders, apiRoot, describeHttpText, errMessage, failureSource, fetchOf, isMeta, isOpenAi, rateLimitFields, shortRateLimit, type ConnectionCredential, type Fetch, type RequestOptions } from './http.js';
 import { rateLimitOf } from './rate-limit.js';
 import { authorizerFor, protocolOf, tokenOf, type Connection } from './connection.js';
 import { anthropicState, withoutThinking } from './provider-state.js';
@@ -120,7 +120,7 @@ export async function chat(conn: Connection, credential: ConnectionCredential, r
     const ctx: Turn = { conn, credential, model, req, signal: controller.signal, fetch: fetchOf(options), idle, debug: options.debug, hint, onEvent };
 
     // Chat Completions has no web search tool: with one asked for, the turn skips that protocol for the next candidate (the
-    // Responses API, on OpenAI itself) and fails before any request when no other remains.
+    // Responses API, on OpenAI itself and Meta) and fails before any request when no other remains.
     const all = protocolCandidates(conn, model);
     const candidates = webSearchTool(req) ? all.filter((p) => p !== 'chat-completions') : all;
     if (candidates.length === 0) throw new Error(NO_WEB_SEARCH);
@@ -161,7 +161,9 @@ export async function chat(conn: Connection, credential: ConnectionCredential, r
     }
     // The server refused: a 5xx (or an overloaded one) is worth another try, and so is a rate limit that lifts within the minute. It says when.
     if (error instanceof HttpError) {
-      const retryable = error.status >= 500 || shortRateLimit(error) || /overloaded|backend failed/i.test(error.message);
+      // Meta's 504 is a request too long to start answering: the same one would time out again, its docs say.
+      const tooLong = error.providerCode === 'gateway_timeout' && isMeta(conn.baseUrl);
+      const retryable = !tooLong && (error.status >= 500 || shortRateLimit(error) || /overloaded|backend failed/i.test(error.message));
       return failed(error.message, {
         kind: 'http', status: error.status,
         ...(error.providerCode ? { providerCode: error.providerCode } : {}),
@@ -245,7 +247,7 @@ export function protocolCandidates(conn: Connection, model: string): Protocol[] 
     return [first, ...PROTOCOLS.filter((p) => p !== first)];
   }
   const saved = protocolOf(conn);
-  if (conn.kind === 'openai-compatible' && saved === 'chat-completions' && isOpenAi(conn.baseUrl)) {
+  if (conn.kind === 'openai-compatible' && saved === 'chat-completions' && (isOpenAi(conn.baseUrl) || isMeta(conn.baseUrl))) {
     return learned === 'responses' ? ['responses'] : ['chat-completions', 'responses'];
   }
   return [saved];
@@ -467,13 +469,14 @@ async function responsesTurn(t: Turn): Promise<AIChatResult> {
         originator: conn.originator || CODEX_ORIGINATOR, 'openai-beta': 'responses=experimental',
       }
     : await authorizerFor(conn, credential)('POST', url);
-  const res = await post(t, url, headers, codexBody(req, t.model, { maxOutputTokens: !codex, cacheKey: codex || isOpenAi(conn.baseUrl), codex }));
+  const server = !codex && isMeta(conn.baseUrl) ? 'meta' : undefined;
+  const res = await post(t, url, headers, codexBody(req, t.model, { maxOutputTokens: !codex, cacheKey: codex || isOpenAi(conn.baseUrl) || server === 'meta', codex, server }));
   if (!res.ok) {
     const text = await errorText(res);
     // ChatGPT's refusals in its own words; no protocol fall-through there, the Codex backend is Responses only.
     throw codex ? new HttpError(res.status, codexHttpError(res.status, text), rateLimitOf(res.status, res.headers, text), failureSource(res, text, { message: false })) : httpError(res, text);
   }
-  return codexResult(readSse(bodyOf(t, res)), codex ? codexFailure : providerFailure, t.onEvent, { providerText: !codex });
+  return codexResult(readSse(bodyOf(t, res)), codex ? codexFailure : providerFailure, t.onEvent, { providerText: !codex, server });
 }
 
 /**
@@ -572,12 +575,14 @@ function cause(reason: unknown): Pick<AIFailure, 'cause'> {
 /**
  * A stream cut short or an overloaded provider mid-answer: worth one more try, like a dropped connection; so is a rate limit
  * reported inside the stream that lifts within the minute (a wait of a minute at most, or a minute window), as on a 429. A module
- * that said `retryable: false` is final, whatever its words.
+ * that said `retryable: false` is final, whatever its words. Meta's codes for a server going down or short of capacity are, as it
+ * documents them, always worth another try.
  */
 function transient(result: AIChatResult): AIChatResult {
   if (result.ok || result.retryable === false) return result;
   const soon = result.quota !== 'day' && result.quota !== 'plan' && (result.retryAfterMs !== undefined ? result.retryAfterMs <= 60_000 : result.quota === 'minute');
-  return soon || result.failure?.endedEarly || /overloaded/i.test(result.error ?? '') ? { ...result, retryable: true } : result;
+  return soon || result.failure?.endedEarly || /overloaded/i.test(result.error ?? '')
+    || /^(?:server_shutting_down|service_overloaded|backend_unavailable)$/.test(result.failure?.providerCode ?? '') ? { ...result, retryable: true } : result;
 }
 
 /** A network failure, naming who could not be reached; the local-server hint only for local servers. */

@@ -7,7 +7,7 @@
  *
  * - Ollama Cloud: signs with the device key in ~/.ollama (from `ollama signin`).
  * - Anthropic / OpenAI / OpenRouter / Gemini: ANTHROPIC_API_KEY / OPENAI_API_KEY /
- *   OPENROUTER_API_KEY / GEMINI_API_KEY, each skipped when unset. Models via SMOKE_*_MODEL.
+ *   OPENROUTER_API_KEY / GEMINI_API_KEY, and Meta: MODEL_API_KEY (its docs' name for it), each skipped when unset. Models via SMOKE_*_MODEL.
  *
  * Turn 1 must call the tool; turn 2 sends the tool result back and must answer
  * with text that uses it. Costs a few hundred tokens per provider.
@@ -82,6 +82,10 @@ await run('OpenAI (Responses)', env.OPENAI_API_KEY, () => roundTrip('OpenAI (Res
   turnOn({ kind: 'openai-compatible', protocol: 'responses', baseUrl: 'https://api.openai.com/v1', model: env.SMOKE_OPENAI_MODEL ?? 'gpt-5.5' }, env.OPENAI_API_KEY)));
 await run('Gemini', env.GEMINI_API_KEY, () => roundTrip('Gemini',
   turnOn({ kind: 'openai-compatible', protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: env.SMOKE_GEMINI_MODEL ?? 'gemini-3.8-flash' }, env.GEMINI_API_KEY)));
+for (const [name, protocol] of [['Meta (Responses)', 'responses'], ['Meta (Chat Completions)', undefined]]) {
+  await run(name, env.MODEL_API_KEY, () => roundTrip(name,
+    turnOn({ kind: 'openai-compatible', protocol, baseUrl: 'https://api.meta.ai/v1', model: env.SMOKE_META_MODEL ?? 'muse-spark-1.3' }, env.MODEL_API_KEY)));
+}
 await run('OpenRouter', env.OPENROUTER_API_KEY, () => roundTrip('OpenRouter',
   turnOn({ kind: 'openai-compatible', baseUrl: 'https://openrouter.ai/api/v1', model: env.SMOKE_OPENROUTER_MODEL ?? 'openai/gpt-5.5' }, env.OPENROUTER_API_KEY)));
 

@@ -6,7 +6,7 @@
 
 import type { ModelInfo } from '../types.js';
 import { codexModels } from './openai-oauth.js';
-import { ANTHROPIC_BASE, anthropicHeaders, apiRoot, fetchOf, httpFailure, type Authorizer, type ConnectionCredential, type Fetch, type RequestOptions } from './http.js';
+import { ANTHROPIC_BASE, anthropicHeaders, apiRoot, fetchOf, httpFailure, isMeta, type Authorizer, type ConnectionCredential, type Fetch, type RequestOptions } from './http.js';
 import { authorizerFor, tokenOf, type Connection } from './connection.js';
 import { anthropicFacts, geminiFacts, knownModelInfo, mergeFacts, openaiListingFacts, workersAiFacts } from './model-info.js';
 
@@ -159,6 +159,9 @@ async function workersAiModels(fetch: Fetch, authorize: Authorizer | undefined, 
   return models.sort((a, b) => a.id.localeCompare(b.id));
 }
 
+/** Meta's models that are no use to `chat()`: image, video, speech and segmentation. Its listing names no capability. */
+const META_NOT_CHAT = /^(?:muse-(?:image|video|voice|realtime)|sam)-/;
+
 async function openaiModels(fetch: Fetch, authorize: Authorizer, base: string): Promise<ModelInfo[]> {
   const url = new URL(`${base}/models`);
   const res = await fetch(url, { headers: await authorize('GET', url) });
@@ -166,6 +169,7 @@ async function openaiModels(fetch: Fetch, authorize: Authorizer, base: string): 
   // `{ data: [...] }`, or a bare array (Together). An entry that says more than its id (OpenRouter, vLLM) is read.
   const json = (await res.json()) as { data?: Array<Record<string, unknown> & { id: string }> } | Array<Record<string, unknown> & { id: string }>;
   return (Array.isArray(json) ? json : (json.data ?? []))
+    .filter((m) => !(isMeta(base) && META_NOT_CHAT.test(m.id)))
     .map((m) => ({ id: m.id, name: typeof m['name'] === 'string' && m['name'] ? m['name'] : m.id, ...openaiListingFacts(m) }))
     .sort((a, b) => a.id.localeCompare(b.id));
 }

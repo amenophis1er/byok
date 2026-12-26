@@ -24,7 +24,7 @@ import type { ChatEventSink } from './events.js';
 import { endedEarly, streamFailure } from './failure.js';
 import { bodyRateLimit, type RateLimit } from './rate-limit.js';
 import { lowestEffort } from './chat-openai.js';
-import { responsesState, tagged } from './provider-state.js';
+import { responsesState, tagged, type ResponsesServer } from './provider-state.js';
 import { approximateLocation, functionTools, webSearchTool } from './tools.js';
 
 export const CODEX_RESPONSES_URL = 'https://chatgpt.com/backend-api/codex/responses';
@@ -40,8 +40,26 @@ function userParts(content: string | AIContentPart[]): Item[] {
   });
 }
 
-/** The history as Responses input items. */
-export function codexInput(messages: AIMessage[]): Item[] {
+/**
+ * A turn's own items without the reasoning nothing came after (a turn cut
+ * off while it was still thinking), and the searches made in it: the API
+ * documents a reasoning item with no message or call to follow it as an
+ * error (Meta's let one through on 2026-12-26).
+ */
+function withoutDanglingReasoning(items: Item[]): Item[] {
+  let end = items.length;
+  while (end > 0 && (items[end - 1]!['type'] === 'reasoning' || items[end - 1]!['type'] === 'web_search_call')) end -= 1;
+  const from = items.findIndex((item, i) => i >= end && item['type'] === 'reasoning');
+  return from === -1 ? items : items.slice(0, from);
+}
+
+/**
+ * The history as Responses input items. For Meta (`server`), only a turn it
+ * wrote is replayed as its items; and text rebuilt before a call is marked
+ * `commentary`, as Meta's docs ask: a final answer followed by a call is
+ * documented as an error, though not refused on 2026-12-26.
+ */
+export function codexInput(messages: AIMessage[], server?: ResponsesServer): Item[] {
   const items: Item[] = [];
   // Images and documents from tool results, sent as one user message after them.
   let pending: AIContentPart[] = [];
@@ -64,10 +82,10 @@ export function codexInput(messages: AIMessage[]): Item[] {
       continue;
     }
     // The turn's own output items when we have them (reasoning included), else rebuilt from text and calls.
-    const own = responsesState(message.providerState);
+    const own = responsesState(message.providerState, server);
     // A reasoning item without its encrypted content cannot be found again under store: false; it is left out.
-    if (own) { items.push(...own.filter((item) => item['type'] !== 'reasoning' || typeof item['encrypted_content'] === 'string')); continue; }
-    if (message.content) items.push({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: message.content }] });
+    if (own) { items.push(...withoutDanglingReasoning(own.filter((item) => item['type'] !== 'reasoning' || typeof item['encrypted_content'] === 'string'))); continue; }
+    if (message.content) items.push({ type: 'message', role: 'assistant', ...(server === 'meta' && message.toolCalls?.length ? { phase: 'commentary' } : {}), content: [{ type: 'output_text', text: message.content }] });
     for (const call of message.toolCalls ?? []) {
       items.push({ type: 'function_call', call_id: call.id, name: call.name, arguments: call.argsError ? call.argsError.raw : JSON.stringify(call.args ?? {}) });
     }
@@ -79,17 +97,17 @@ export function codexInput(messages: AIMessage[]): Item[] {
 /**
  * The request body. The Codex backend refuses `max_output_tokens`; a standard
  * Responses endpoint takes it. `cacheKey` sends OpenAI's `prompt_cache_key`:
- * for OpenAI itself and the Codex backend (as the Codex CLI does), not
- * another server. `reasoning: 'off'` sends the least
+ * for OpenAI itself, Meta and the Codex backend (as the Codex CLI does), not
+ * another server. `server` is as in `codexInput`. `reasoning: 'off'` sends the least
  * effort the model takes (`lowestEffort`); on the Codex backend, whose
  * accepted levels are not published, `low`, which every model there takes.
  */
-export function codexBody(req: AIChatRequest, model: string, { maxOutputTokens = false, cacheKey = false, codex = false } = {}): Record<string, unknown> {
+export function codexBody(req: AIChatRequest, model: string, { maxOutputTokens = false, cacheKey = false, codex = false, server }: { maxOutputTokens?: boolean; cacheKey?: boolean; codex?: boolean; server?: ResponsesServer } = {}): Record<string, unknown> {
   const off = req.reasoning === 'off' ? (codex ? 'low' : lowestEffort(model)) : undefined;
   return {
     model, store: false, stream: true,
     instructions: req.system || 'You are a helpful assistant.',
-    input: codexInput(req.messages),
+    input: codexInput(req.messages, server),
     ...(maxOutputTokens && req.maxTokens ? { max_output_tokens: req.maxTokens } : {}),
     ...(cacheKey && req.cacheKey ? { prompt_cache_key: req.cacheKey } : {}),
     // Nothing is stored server-side, so the reasoning's encrypted content is always asked for, to replay; a level asks for the effort and a summary too.
@@ -162,7 +180,7 @@ export const codexFailure = (body: string): string => codexHttpError(0, body).re
  * `response.failed` are failures (worded by `failure`), and so is a stream
  * that ends before either.
  */
-export async function codexResult(events: AsyncIterable<SseEvent>, failure: (body: string) => string = codexFailure, onEvent?: ChatEventSink, { providerText = failure !== codexFailure }: { /** Whether the provider's own words may come through (never ChatGPT's): here, the model a quota names. */ providerText?: boolean } = {}): Promise<AIChatResult> {
+export async function codexResult(events: AsyncIterable<SseEvent>, failure: (body: string) => string = codexFailure, onEvent?: ChatEventSink, { providerText = failure !== codexFailure, server }: { /** Whether the provider's own words may come through (never ChatGPT's): here, the model a quota names. */ providerText?: boolean; /** Named in the turn's state, when only it can read the items back. */ server?: ResponsesServer } = {}): Promise<AIChatResult> {
   const texts = new Map<string, string>();
   const calls = new Map<string, { callId: string; name: string; args: string; gotDelta: boolean; started?: boolean; ended?: boolean; incomplete?: boolean }>();
   const announce = (entry: { callId: string; name: string; started?: boolean }) => {
@@ -328,7 +346,7 @@ export async function codexResult(events: AsyncIterable<SseEvent>, failure: (bod
       ok: true, ...(text ? { text } : {}), ...(reasoning ? { reasoning } : {}), ...(webSearch ? { webSearch } : {}),
       ...(whole.length > 0 ? { toolCalls: whole } : {}),
       ...(last ? { truncatedToolCall: { id: last.callId, name: last.name, raw: last.args } } : {}),
-      ...(kept.length > 0 ? { providerState: tagged.responses(kept) } : {}),
+      ...(kept.length > 0 ? { providerState: tagged.responses(kept, server) } : {}),
       stopReason: incompleteReason === 'content_filter' ? 'refusal' : 'length', ...(model ? { model } : {}), ...(usage ? { usage } : {}),
     };
   }
@@ -339,7 +357,7 @@ export async function codexResult(events: AsyncIterable<SseEvent>, failure: (bod
     ...(webSearch ? { webSearch } : {}),
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
     // The turn's items come back as sent, the reasoning's encrypted content included, to be the next input.
-    ...(items.length > 0 ? { providerState: tagged.responses(items) } : {}),
+    ...(items.length > 0 ? { providerState: tagged.responses(items, server) } : {}),
     stopReason: toolCalls.length > 0 ? 'tool_use' : 'end',
     ...(model ? { model } : {}),
     ...(usage ? { usage } : {}),
