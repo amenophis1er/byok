@@ -321,6 +321,12 @@ function planWindow(get: (name: string) => string | null, json: Record<string, u
   return undefined;
 }
 
+/** A day's quota on Google's API: it resets at midnight Pacific, as documented. */
+export function googleDayQuota(now = Date.now()): RateLimit {
+  const midnight = nextMidnight(now, 'America/Los_Angeles');
+  return { quota: 'day', ...(midnight !== undefined ? { resetAt: midnight } : {}) };
+}
+
 /**
  * The next midnight in `timeZone` after `now`, epoch ms, a daylight-saving
  * change between the two included; nothing where the runtime does not know

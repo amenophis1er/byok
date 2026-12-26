@@ -46,8 +46,11 @@ function userParts(content: string | AIContentPart[]): Part[] {
 /** Google's placeholder for a function call that has no thought signature (history from another model, or written by the caller), which Gemini 3 would otherwise reject. */
 export const GEMINI_SIGNATURE_PLACEHOLDER = 'skip_thought_signature_validator';
 
+/** A Gemini of the third generation or later, by name: one numbered 3 or more, or not numbered at all (`gemini-helium`, the `-latest` aliases). */
+const isThird = (model: string): boolean => /^gemini-(?![12](?:[-.]|$)|exp-)/.test(model.replace(/^models\//, ''));
+
 /** Whether the model checks thought signatures on replayed function calls: Gemini 3 and later. */
-export const checksSignatures = (model: string): boolean => /^gemini-(?:[3-9]|\d{2})(?:[-.]|$)/.test(model.replace(/^models\//, ''));
+export const checksSignatures = isThird;
 
 /**
  * The model turn's parts: the API's own when we have them (written under this
@@ -108,28 +111,38 @@ export function geminiContents(messages: AIMessage[], model = ''): Content[] {
 
 const BUDGETS: Record<Exclude<AIReasoning, 'on'>, number> = { off: 0, low: 1024, medium: 8192, high: 24576 };
 
+/** The models that take `minimal`, their least: Helium, Nano Banana, and Flash and Flash-Lite up to 3.6 (ai.google.dev/gemini-api/docs/thinking, 2026-12-26). */
+const MINIMAL = /^gemini-(?:helium|nano-banana|3(?:\.[0-6])?-flash)(?:-|$)/;
+
+/**
+ * The `thinking_level` for a level asked for, on Gemini 3 and later, none of
+ * which can stop thinking: `off` is the model's least, `minimal` where it is
+ * taken, else `low`. Gemini 3 Pro (3.0) takes `low` and `high` only. Before
+ * Gemini 3 the Interactions API takes the same names, and `off` is not sent.
+ */
+export function geminiLevel(reasoning: Exclude<AIReasoning, 'on'>, model: string): string | undefined {
+  if (!isThird(model)) return reasoning === 'off' ? undefined : reasoning;
+  if (/^gemini-3-pro(?:-|$)/.test(model)) return reasoning === 'off' || reasoning === 'low' ? 'low' : 'high';
+  // The image models take no `low`, and Flash-Lite's no `medium` either.
+  if (reasoning === 'low' && /nano-banana|-image(?:-|$)/.test(model)) return 'minimal';
+  if (reasoning === 'medium' && /-flash-lite-image(?:-|$)/.test(model)) return 'high';
+  return reasoning !== 'off' ? reasoning : MINIMAL.test(model) ? 'minimal' : 'low';
+}
+
 /**
  * Gemini's thinking config for a level: `thinkingLevel` on Gemini 3 and
- * later, a `thinkingBudget` before that, with the thought summaries asked
- * for when thinking is on; `on` asks for the summaries alone, at the
- * model's own level. The Pro models cannot stop thinking: Gemini 3 Pro
- * (3.0) takes `LOW` and `HIGH` only (off and low are `LOW`, medium and high
- * `HIGH`; 3.1 Pro and later take every level, with `off` as `LOW`), a 2.5 Pro
- * refuses a zero budget, so `off` sends it nothing. Nothing for a model that
- * is not a Gemini (Gemma, another family), which rejects the field.
+ * later (`geminiLevel`), a `thinkingBudget` before that, with the thought
+ * summaries asked for when thinking is on; `on` asks for the summaries
+ * alone, at the model's own level. A 2.5 Pro refuses a zero budget, so `off`
+ * sends it nothing. Nothing for a model that is not a Gemini (Gemma, another
+ * family), which rejects the field.
  */
 export function geminiThinking(reasoning: AIReasoning | undefined, model: string): Record<string, unknown> {
   if (!reasoning || !/^gemini-/.test(model)) return {};
   if (reasoning === 'on') return { thinkingConfig: { includeThoughts: true } };
-  const third = /^gemini-(?:[3-9]|\d{2})(?:[-.]|$)/.test(model);
-  const pro = /-pro(?:-|$)/.test(model);
-  const lowHighOnly = /^gemini-3-pro(?:-|$)/.test(model);
   let level: Record<string, unknown>;
-  if (third) {
-    const name = lowHighOnly ? (reasoning === 'off' || reasoning === 'low' ? 'LOW' : 'HIGH') : reasoning === 'off' ? (pro ? 'LOW' : 'MINIMAL') : reasoning.toUpperCase();
-    level = { thinkingLevel: name };
-  }
-  else if (reasoning === 'off' && pro) return {};
+  if (isThird(model)) level = { thinkingLevel: geminiLevel(reasoning, model)!.toUpperCase() };
+  else if (reasoning === 'off' && /-pro(?:-|$)/.test(model)) return {};
   else level = { thinkingBudget: BUDGETS[reasoning] };
   return { thinkingConfig: { ...level, ...(reasoning !== 'off' ? { includeThoughts: true } : {}) } };
 }
@@ -242,7 +255,7 @@ export async function geminiResult(events: AsyncIterable<SseEvent>, onEvent?: Ch
   // Grounding names the queries and the sources of the turn, not which query brought which: each entry is the query alone.
   const webSearch = queries.length > 0 || sources.size > 0 ? { queries, sources: [...sources.values()], searches: queries.map((query) => ({ query, sources: [] })) } : undefined;
   // Gemini 3 and later bill each query; before that, grounding is billed once per prompt. Unknown model, no count.
-  if (webSearch && usage && model) usage.webSearchRequests = /^gemini-(?:[3-9]|\d{2})(?:[-.]|$)/.test(model) ? queries.length : 1;
+  if (webSearch && usage && model) usage.webSearchRequests = isThird(model) ? queries.length : 1;
   return {
     ok: true,
     ...(text ? { text } : {}),

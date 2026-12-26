@@ -3,6 +3,17 @@
 All notable changes to this package. It follows [semantic versioning](https://semver.org);
 while on 0.x, a breaking change bumps the minor version.
 
+## 0.1.20
+
+- **Google's Interactions API, as the protocol `interactions`**, and the Gemini preset speaks it: Google recommends it
+  and calls `generateContent` legacy. Tools, web search, images, PDFs, reasoning and streaming work as before, and
+  nothing is stored at Google (`store: false`). A connection already saved stays on `gemini`, which is kept.
+- `providerState.interactions(steps)` builds the state of such a turn, and `readProviderState` reads it.
+- **`gemini-helium` and the `-latest` aliases are read as Gemini 3 or later.** Their names carry no number, so they were
+  sent a thinking budget, and a conversation moved from another provider without the signature they check.
+- `reasoning: 'off'` sends `low`, not `minimal`, to the Flash models from 3.7 on and to Gemini 4 other than Helium, which
+  do not take `minimal`.
+
 ## 0.1.19
 
 - **DeepSeek works with tools again.** It refuses a conversation with tools whose earlier turns come back without their

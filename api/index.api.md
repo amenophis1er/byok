@@ -540,7 +540,7 @@ export function presetOf(baseUrl: string): {
 } | undefined;
 
 // @public
-export type Protocol = 'anthropic' | 'responses' | 'chat-completions' | 'gemini';
+export type Protocol = 'anthropic' | 'responses' | 'chat-completions' | 'gemini' | 'interactions';
 
 // @public
 export const PROTOCOL_VERSION = 1;

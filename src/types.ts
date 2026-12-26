@@ -27,12 +27,13 @@ export type ProviderKind = 'anthropic' | 'openai-compatible' | 'chatgpt' | 'chro
  * they go to: `anthropic` = the Messages API (`/messages`), `responses` = the
  * OpenAI Responses API (`/responses`), `chat-completions` = Chat Completions
  * (`/chat/completions`), `gemini` = the Gemini API
- * (`/models/{model}:streamGenerateContent`). An 'anthropic' connection speaks
+ * (`/models/{model}:streamGenerateContent`), `interactions` = Google's
+ * Interactions API (`/interactions`), which it recommends over that one. An 'anthropic' connection speaks
  * `anthropic`, a 'chatgpt' one `responses`; an 'openai-compatible' one speaks
  * `chat-completions` unless saved with another, and an OpenCode sign-in
  * speaks whichever each model is served on.
  */
-export type Protocol = 'anthropic' | 'responses' | 'chat-completions' | 'gemini';
+export type Protocol = 'anthropic' | 'responses' | 'chat-completions' | 'gemini' | 'interactions';
 
 /** How a connection authenticates. 'key' = API key; 'oauth'/'setup-token'
  *  = a Claude Pro/Max, ChatGPT or OpenCode Console token (Bearer, refreshable / long-lived);
@@ -90,7 +91,7 @@ export interface OpenAiCompatiblePreset {
  */
 export const OPENAI_COMPATIBLE_PRESETS: OpenAiCompatiblePreset[] = [
   { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', protocol: 'responses', keyUrl: 'https://platform.openai.com/api-keys', defaultModel: 'gpt-5.5' },
-  { id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', protocol: 'gemini', keyUrl: 'https://aistudio.google.com/apikey' },
+  { id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', protocol: 'interactions', keyUrl: 'https://aistudio.google.com/apikey' },
   { id: 'meta', label: 'Meta', baseUrl: 'https://api.meta.ai/v1', protocol: 'responses', keyUrl: 'https://dev.meta.ai/', defaultModel: 'muse-spark-1.3' },
   { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', keyUrl: 'https://openrouter.ai/settings/keys' },
   { id: 'vercel-ai-gateway', label: 'Vercel AI Gateway', baseUrl: 'https://ai-gateway.vercel.sh/v1', keyUrl: 'https://vercel.com/dashboard' },
@@ -212,7 +213,7 @@ export interface AISaveConnectionRequest {
   kind: ProviderKind;
   /** openai-compatible only: the protocol the server speaks at `baseUrl`. Default 'chat-completions';
    *  'responses' for OpenAI's own Responses API (`${baseUrl}/responses` (DeepSeek's without the `/v1`)); 'gemini' for the Gemini API
-   *  (a base URL ending in `/openai`, Gemini's OpenAI-compatible root, is read as the root above it). */
+   *  (a base URL ending in `/openai`, Gemini's OpenAI-compatible root, is read as the root above it), 'interactions' for Google's Interactions API, at the same root. */
   protocol?: Protocol;
   label: string;
   baseUrl: string;

@@ -80,8 +80,10 @@ await run('OpenAI', env.OPENAI_API_KEY, () => roundTrip('OpenAI',
   turnOn({ kind: 'openai-compatible', baseUrl: 'https://api.openai.com/v1', model: env.SMOKE_OPENAI_MODEL ?? 'gpt-5.5' }, env.OPENAI_API_KEY)));
 await run('OpenAI (Responses)', env.OPENAI_API_KEY, () => roundTrip('OpenAI (Responses)',
   turnOn({ kind: 'openai-compatible', protocol: 'responses', baseUrl: 'https://api.openai.com/v1', model: env.SMOKE_OPENAI_MODEL ?? 'gpt-5.5' }, env.OPENAI_API_KEY)));
-await run('Gemini', env.GEMINI_API_KEY, () => roundTrip('Gemini',
-  turnOn({ kind: 'openai-compatible', protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: env.SMOKE_GEMINI_MODEL ?? 'gemini-3.8-flash' }, env.GEMINI_API_KEY)));
+for (const [name, protocol] of [['Gemini (Interactions)', 'interactions'], ['Gemini (generateContent)', 'gemini']]) {
+  await run(name, env.GEMINI_API_KEY, () => roundTrip(name,
+    turnOn({ kind: 'openai-compatible', protocol, baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: env.SMOKE_GEMINI_MODEL ?? 'gemini-3.8-flash' }, env.GEMINI_API_KEY)));
+}
 for (const [name, protocol] of [['Meta (Responses)', 'responses'], ['Meta (Chat Completions)', undefined]]) {
   await run(name, env.MODEL_API_KEY, () => roundTrip(name,
     turnOn({ kind: 'openai-compatible', protocol, baseUrl: 'https://api.meta.ai/v1', model: env.SMOKE_META_MODEL ?? 'muse-spark-1.3' }, env.MODEL_API_KEY)));
