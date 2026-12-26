@@ -10,14 +10,14 @@
 
 import type { AIChatRequest, AIChatResult, AIFailure, Protocol } from '../types.js';
 import { anthropicBody, anthropicMessages, anthropicResult, claudeThinking } from './chat-anthropic.js';
-import { openaiBody, openaiResult, rejectedField, type OptionalField } from './chat-openai.js';
+import { openaiBody, openaiResult, reasoningIsMandatory, refusesReasoningBack, rejectedField, type OptionalField } from './chat-openai.js';
 import { geminiBody, geminiResult } from './chat-gemini.js';
 import { interactionsBody, interactionsResult } from './chat-interactions.js';
 import { CODEX_RESPONSES_URL, carriesField, codexBody, codexFailure, codexHttpError, codexResult, rejectedResponsesField, type ResponsesField } from './chat-codex.js';
 import { readSse } from './sse.js';
 import { withClaudeCodeSystem } from './anthropic-oauth.js';
 import { CODEX_ORIGINATOR } from './openai-oauth.js';
-import { ANTHROPIC_BASE, ANTHROPIC_VERSION, HttpError, anthropicHeaders, apiRoot, describeHttpText, errMessage, failureSource, fetchOf, isDeepSeek, isMeta, isOpenAi, isXai, rateLimitFields, shortRateLimit, type ConnectionCredential, type Fetch, type RequestOptions } from './http.js';
+import { ANTHROPIC_BASE, ANTHROPIC_VERSION, HttpError, anthropicHeaders, apiRoot, describeHttpText, errMessage, failureSource, fetchOf, isDeepSeek, isMeta, isOpenAi, isOpenRouter, isXai, rateLimitFields, shortRateLimit, type ConnectionCredential, type Fetch, type RequestOptions } from './http.js';
 import { googleDayQuota, rateLimitOf } from './rate-limit.js';
 import { authorizerFor, protocolOf, tokenOf, type Connection } from './connection.js';
 import { anthropicState, withoutThinking, type ResponsesServer } from './provider-state.js';
@@ -577,6 +577,18 @@ async function chatCompletionsTurn(t: Turn): Promise<AIChatResult> {
       res = await send();
       continue;
     }
+    // A model that cannot do without reasoning gets the least it takes for `off`.
+    if (body['reasoning_effort'] === 'none' && reasoningIsMandatory(res.status, text)) {
+      omit.add('none');
+      res = await send();
+      continue;
+    }
+    // Reasoning sent back that the provider does not take: once more without it, the turns' text and calls being enough to go on.
+    if (!omit.has('reasoning_details') && refusesReasoningBack(res.status, text) && (body['messages'] as Array<Record<string, unknown>>).some((m) => 'reasoning_details' in m)) {
+      omit.add('reasoning_details');
+      res = await send();
+      continue;
+    }
     const field = rejectedField(res.status, text);
     const droppable = field !== undefined && !omit.has(field) && field in body;
     // The move to the Responses API comes before dropping a field: its refusal names `reasoning_effort` too, and the Responses API
@@ -587,7 +599,7 @@ async function chatCompletionsTurn(t: Turn): Promise<AIChatResult> {
     omit.add(field);
     res = await send();
   }
-  return openaiResult(readSse(bodyOf(t, res)), t.onEvent, { keepReasoning: isDeepSeek(t.conn.baseUrl) });
+  return openaiResult(readSse(bodyOf(t, res)), t.onEvent, { keepReasoning: isDeepSeek(t.conn.baseUrl), keepDetails: isOpenRouter(t.conn.baseUrl) });
 }
 
 /* ── failures ────────────────────────────────────────────────────── */

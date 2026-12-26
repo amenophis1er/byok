@@ -269,6 +269,12 @@ What it guarantees:
   Flash may say it has no search (V4 Pro did search). It takes no domain list, so one given fails
   before any request, and `userLocation` is not sent. `parallelToolCalls` has
   no effect: DeepSeek always allows several.
+- **OpenRouter.** The preset speaks Chat Completions. A turn's
+  `reasoning_details` are kept in `providerState` and sent back, so a model
+  that called a tool goes on from its own thinking; the model may change in
+  between. `reasoning: 'off'` turns reasoning off where the model allows it,
+  and asks for the least where it is mandatory, which for most such models
+  takes a second request each time, the first being refused.
 - **ChatGPT subscription too.** A ChatGPT Plus/Pro connection (signed
   in with the device code) talks to OpenAI's Codex backend — the Responses API
   — with the same tools: calls and results become `function_call` /
@@ -403,7 +409,8 @@ Gemini's `thinkingLevel` or `thinkingBudget`, `thinking_level` on the Interactio
 the model does what it does by default. `'on'` asks for thinking and its
 summaries at the provider's own default, no effort or budget named
 (Anthropic: adaptive with no effort, or the medium budget; Responses: the
-summary alone; Gemini: the thought summaries; Ollama: `think: true`; OpenAI's
+summary alone; Gemini: the thought summaries; Ollama: `think: true`; OpenRouter:
+`reasoning: { enabled: true }`; OpenAI's
 Chat Completions: nothing). `'off'` sends each family's least: OpenAI's
 `none` (GPT-5.1 on), `minimal` (GPT-5, and Meta's Muse models), `low` (Grok 4.5 on) or `low` (Codex models, o-series;
 nothing on the Pro models; and everything on the ChatGPT backend, whose
