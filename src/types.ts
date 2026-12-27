@@ -605,9 +605,9 @@ export interface AITrace {
   setupMs?: number;
   /** Until the first text, reasoning or tool call was read, whether or not there was an `onEvent`. */
   firstOutputMs?: number;
-  /** Until the last piece of the answer arrived: a stream that stalled is told from one that was slow. */
+  /** Until the last event of the answer arrived, a server's keep-alives left out: a stream that stalled is told from one that was slow. */
   lastDataMs?: number;
-  /** The connection's id: a pseudonym, the same for as long as the connection is kept. */
+  /** The connection's id, as saved or as you gave it: a pseudonym, the same for as long as the connection is kept. */
   connectionId?: string;
   kind?: ProviderKind;
   /** A preset's id (`openai`, `groq`), `anthropic`, `chatgpt`, `opencode`, `chrome-builtin`, or `custom`. */

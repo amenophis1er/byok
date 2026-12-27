@@ -210,5 +210,28 @@ describe('a host of its own (useAiPlatform)', () => {
     expect((await ask(handle, { type: 'd:ai-complete', system: '', prompt: 'q' })).ok).toBe(true);
     expect(traces.length).toBe(5);
     expect(JSON.stringify(traces)).not.toMatch(/sk-secret|example\.test/);
+
+    // a completion that ends before its turn is told of too: the on-device model, storage that cannot be read
+    expect((await ask(handle, { type: 'd:ai-save-connection', kind: 'chrome-builtin', label: '', baseUrl: '', model: '', apiKeyMode: 'clear', makeActive: true })).ok).toBe(true);
+    expect((await ask(handle, { type: 'd:ai-complete', system: '', prompt: 'q' })).ok).toBe(false);
+    expect(traces.at(-1)).toMatchObject({ kind: 'chrome-builtin', failure: { kind: 'request', reason: 'unsupported' } });
+    useAiPlatform({ ...host.platform, local: { get: async () => { throw new Error('the disk said no'); }, set: async () => {} } });
+    expect(await ask(handle, { type: 'd:ai-complete', system: '', prompt: 'q' })).toEqual({ ok: false, error: 'the disk said no' });
+    expect(traces.at(-1)).toMatchObject({ ok: false, failure: { kind: 'request' }, attempts: [] });
+    expect(traces.length).toBe(7);
+  });
+
+  it('the time before the turn covers the token refresh', async () => {
+    vi.stubGlobal('chrome', undefined);
+    const host = await memoryPlatform();
+    const slow = { ...host.platform, secrets: { ...host.platform.secrets, decryptBlob: async (blob: EncBlob | null | undefined) => { await new Promise((r) => setTimeout(r, 30)); return host.platform.secrets.decryptBlob(blob); } } };
+    useAiPlatform(slow);
+    let trace: AITrace | undefined;
+    const handle = createAiMessageHandler({ prefix: 'd', openConsentTab: false, onTrace: (t) => { trace = t; } });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(streamOf(openaiSse([{ choices: [{ delta: { content: 'hi' }, finish_reason: 'stop' }] }])))));
+    await ask(handle, { type: 'd:ai-save-connection', kind: 'openai-compatible', label: '', baseUrl: 'https://api.example.test/v1', model: 'm-1', apiKeyMode: 'set', apiKey: 'sk-1', makeActive: true });
+    await chat({ system: '', messages: [{ role: 'user', content: 'q' }], tools: [] });
+    expect(trace!.setupMs).toBeGreaterThanOrEqual(27);
+    expect(trace!.attempts[0]!.startedMs).toBeGreaterThanOrEqual(trace!.setupMs!);
   });
 });

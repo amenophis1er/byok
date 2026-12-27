@@ -781,16 +781,30 @@ async function listModels(req: AIListModelsRequest): Promise<AIResult<ModelInfo[
 
 
 async function complete(req: AICompleteRequest): Promise<AIResult<string>> {
-  const cfg = await load();
-  const conn = cfg.connections.find((c) => c.id === cfg.activeId);
-  // The on-device model runs in a page context (needs the page + user gesture); the worker should never be asked to do it.
-  if (conn?.kind === 'chrome-builtin') return { ok: false, error: 'The on-device model runs in the page, not the worker.' };
-  const result = await chat({
+  const { onTrace } = opts;
+  const turn: AIChatRequest = {
     system: req.system,
     messages: [{ role: 'user', content: req.prompt }],
     maxTokens: req.maxTokens ?? 1024,
     timeoutMs: COMPLETE_TIMEOUT_MS,
-  });
+  };
+  if (!onTrace) return runComplete(turn);
+  const trace = new Recorder(turn);
+  // What the trace tells when this ends before the turn does: storage that cannot be read, the on-device model.
+  const ended: { result: AIChatResult } = { result: { ok: false, failure: { kind: 'request', streamed: false } } };
+  try { return await runComplete(turn, trace, ended); } finally { trace.emit(onTrace, ended.result); }
+}
+
+async function runComplete(turn: AIChatRequest, trace?: Recorder, ended?: { result: AIChatResult }): Promise<AIResult<string>> {
+  const cfg = await load();
+  const conn = cfg.connections.find((c) => c.id === cfg.activeId);
+  // The on-device model runs in a page context (needs the page + user gesture); the worker should never be asked to do it.
+  if (conn?.kind === 'chrome-builtin') {
+    if (trace) { trace.connection(conn); trace.reason = 'unsupported'; }
+    return { ok: false, error: 'The on-device model runs in the page, not the worker.' };
+  }
+  const result = await workerChat(turn, {}, trace);
+  if (ended) ended.result = result;
   if (!result.ok) {
     return {
       ok: false,

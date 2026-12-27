@@ -114,6 +114,15 @@ describe('the record of a turn', () => {
     expect(half.trace).not.toHaveProperty('usage');
   });
 
+  it('Google\'s output count is unknown when it gives none, and never a sentence', async () => {
+    const g = (usageMetadata: Record<string, unknown>) => traced(PROTOCOLS[3]![1], [sse(openaiSse([gemini[0]!, { ...gemini[1]!, usageMetadata }], false))]);
+    expect((await g({ promptTokenCount: 10 })).trace).not.toHaveProperty('usage');
+    expect((await g({ promptTokenCount: 10, candidatesTokenCount: SAID })).trace).not.toHaveProperty('usage');
+    expect((await g({ promptTokenCount: 10, thoughtsTokenCount: 7 })).trace.usage).toEqual({ inputTokens: 10, outputTokens: 7, reasoningTokens: 7 });
+    const i = await traced(PROTOCOLS[4]![1], [sse(openaiSse([...interactions.slice(0, 4), { event_type: 'interaction.completed', interaction: { status: 'completed', usage: { total_input_tokens: 10 } } }], false))]);
+    expect(i.trace).not.toHaveProperty('usage');
+  });
+
   it('a Responses turn that fails with its tokens counted reports them as partial', async () => {
     const failed = { type: 'response.failed', response: { model: 'm-1-2026', error: { code: 'server_error', message: SAID }, usage: { input_tokens: 10, output_tokens: 3 } } };
     const { trace } = await traced(OPENAI, [sse(openaiSse([responses[0]!, failed]))]);
@@ -201,7 +210,48 @@ describe('every way a call fails', () => {
   });
 });
 
+describe('the times', () => {
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  /** Pieces of a body, each after a pause. */
+  const slowly = (...pieces: Array<[number, string]>) => new ReadableStream<Uint8Array>({ async pull(controller) {
+    const next = pieces.shift();
+    if (!next) { controller.close(); return; }
+    await wait(next[0]);
+    controller.enqueue(new TextEncoder().encode(next[1]));
+  } }, { highWaterMark: 0 });
+
+  it('each is when it says, and a keep-alive is not data', async () => {
+    const before = Date.now();
+    const [first, ...rest] = completions;
+    const { trace } = await traced(GROQ, [
+      async () => { await wait(20); return new Response(JSON.stringify({ error: { message: 'Unknown parameter: stream_options' } }), { status: 400 }); },
+      async () => { await wait(40); return new Response(slowly([40, openaiSse([first!], false)], [40, openaiSse(rest, false)], [40, ': keep-alive\n\n'], [0, 'data: [DONE]\n\n'])); },
+    ], { model: 'asked-for' });
+    expect(trace).toMatchObject({ ok: true, requestedModel: 'asked-for' });
+    expect(trace.startedAt).toBeGreaterThanOrEqual(before);
+    expect(trace.startedAt).toBeLessThanOrEqual(before + 15);
+    const [one, two] = trace.attempts;
+    const gaps = [one!.headersMs! - one!.startedMs, two!.headersMs! - two!.startedMs, trace.firstOutputMs! - two!.headersMs!, trace.lastDataMs! - trace.firstOutputMs!];
+    expect(gaps[0]).toBeGreaterThanOrEqual(17);
+    for (const gap of gaps.slice(1)) expect(gap).toBeGreaterThanOrEqual(35);
+    expect(two!.startedMs).toBeGreaterThanOrEqual(one!.headersMs!);
+    expect(trace.durationMs).toBeGreaterThanOrEqual(trace.lastDataMs!);
+  });
+
+  it('a stream that stalls behind pings shows it', async () => {
+    const { trace } = await traced(CLAUDE, [() => new Response(slowly([0, anthropicSse(messages.slice(0, 3))], [40, anthropicSse([{ type: 'ping' }])], [40, anthropicSse([{ type: 'ping' }])]))]);
+    expect(trace.durationMs - trace.lastDataMs!).toBeGreaterThanOrEqual(70);
+  });
+});
+
 describe('it only watches', () => {
+  it('a host `fetch` that answers with less than a Response still answers', async () => {
+    const bare = () => ({ ok: true, status: 200, headers: {}, body: new Response(openaiSse(completions)).body }) as unknown as Response;
+    const { result, trace } = await traced(GROQ, [bare]);
+    expect(result.ok).toBe(true);
+    expect(trace.attempts).toMatchObject([{ status: 200 }]);
+  });
+
   const same = async (connection: Connection, answers: Array<() => Response>, request: Partial<ChatRequest> = {}) => {
     const run = async (onTrace: ChatOptions['onTrace']) => {
       let n = 0; const events: unknown[] = []; const bodies: unknown[] = [];
@@ -263,6 +313,19 @@ describe('what comes from outside', () => {
     const { trace } = await traced(GROQ, [() => { throw { code: 'could not reach ibis.internal' }; }], {}, { traceId: 'has spaces' });
     expect(trace.failure).toEqual({ kind: 'network', streamed: false });
     expect(trace).not.toHaveProperty('traceId');
+    // the host's own ids are its own to choose
+    const own = await traced({ ...GROQ, id: 'org_sk-9' }, [sse(openaiSse(completions))], {}, { traceId: 'run_sk-7' });
+    expect(own.trace).toMatchObject({ traceId: 'run_sk-7', connectionId: 'org_sk-9' });
+  });
+
+  it('counts bytes the same where there is no Buffer', async () => {
+    let sent = '';
+    const fetch = async (_url: string | URL, init?: RequestInit) => { sent = init!.body as string; return new Response(openaiSse(completions)); };
+    let size = 0;
+    const { byteLength } = Buffer;
+    (Buffer as { byteLength?: unknown }).byteLength = undefined;
+    try { await chat(GROQ, KEY, { ...req, system: 'é € 😀 \\ud83d' }, { fetch, onTrace: (t) => { size = t.attempts[0]!.requestBytes; } }); } finally { Buffer.byteLength = byteLength; }
+    expect(size).toBe(new TextEncoder().encode(sent).length);
   });
 
   it('a known provider by name and host, any other as custom with no address', () => {

@@ -203,7 +203,7 @@ export async function interactionsResult(events: AsyncIterable<SseEvent>, onEven
           ...(count('total_thought_tokens') !== undefined ? { reasoningTokens: count('total_thought_tokens')! } : {}),
           ...(typeof billed === 'number' ? { webSearchRequests: billed } : {}),
         };
-        if (seen) seen.usage = usage;
+        if (seen && (count('total_output_tokens') ?? count('total_thought_tokens')) !== undefined) seen.usage = usage;
       }
       if (event['event_type'] === 'interaction.completed') status = String(interaction['status'] ?? 'completed');
       continue;

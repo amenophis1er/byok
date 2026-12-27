@@ -198,7 +198,9 @@ export async function geminiResult(events: AsyncIterable<SseEvent>, onEvent?: Ch
         ...(typeof meta['cachedContentTokenCount'] === 'number' ? { cacheReadTokens: meta['cachedContentTokenCount'] } : {}),
         ...(typeof meta['thoughtsTokenCount'] === 'number' ? { reasoningTokens: meta['thoughtsTokenCount'] } : {}),
       };
-      if (seen) seen.usage = usage;
+      // A turn that only thought may carry no `candidatesTokenCount`, so one of the two is enough; with neither, the output is unknown.
+      const output = [meta['candidatesTokenCount'], meta['thoughtsTokenCount']].filter((n) => n !== undefined);
+      if (seen && output.length > 0 && output.every((n) => typeof n === 'number')) seen.usage = usage;
     }
     const candidate = chunk['candidates']?.[0];
     if (!candidate) continue;

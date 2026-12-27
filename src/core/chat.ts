@@ -14,7 +14,7 @@ import { openaiBody, openaiResult, reasoningIsMandatory, refusesReasoningBack, r
 import { geminiBody, geminiResult } from './chat-gemini.js';
 import { interactionsBody, interactionsResult } from './chat-interactions.js';
 import { CODEX_RESPONSES_URL, carriesField, codexBody, codexFailure, codexHttpError, codexResult, rejectedResponsesField, type ResponsesField } from './chat-codex.js';
-import { readSse } from './sse.js';
+import { readSse, type SseEvent } from './sse.js';
 import { withClaudeCodeSystem } from './anthropic-oauth.js';
 import { CODEX_ORIGINATOR } from './openai-oauth.js';
 import { ANTHROPIC_BASE, ANTHROPIC_VERSION, HttpError, anthropicHeaders, apiRoot, describeHttpText, errMessage, failureSource, fetchOf, isDeepSeek, isMeta, isOpenAi, isOpenRouter, isXai, rateLimitFields, shortRateLimit, type ConnectionCredential, type Fetch, type RequestOptions } from './http.js';
@@ -389,18 +389,24 @@ async function errorText(res: Response): Promise<string> {
 
 function bodyOf(t: Turn, res: Response): ReadableStream<Uint8Array> {
   if (!res.body) throw new Refused('The provider sent no response body.', 'no-body');
-  return transportGuarded(t.idle.watch(res.body), t.trace);
+  return transportGuarded(t.idle.watch(res.body));
+}
+
+/** The answer's events. */
+function eventsOf(t: Turn, res: Response): AsyncIterable<SseEvent> {
+  const events = readSse(bodyOf(t, res));
+  return t.trace ? t.trace.watch(events) : events;
 }
 
 /** The body with its read failures marked as the transport's: a connection that drops mid-stream is a network failure, not a request one. */
-function transportGuarded(body: ReadableStream<Uint8Array>, trace: Recorder | undefined): ReadableStream<Uint8Array> {
+function transportGuarded(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
   const reader = body.getReader();
   return new ReadableStream<Uint8Array>({
     pull: async (controller) => {
       let next: ReadableStreamReadResult<Uint8Array>;
       try { next = await reader.read(); } catch (error) { throw new TransportError(error); }
       if (next.done) controller.close();
-      else { trace?.data(); controller.enqueue(next.value); }
+      else controller.enqueue(next.value);
     },
     cancel: (reason) => reader.cancel(reason),
   });
@@ -429,7 +435,7 @@ async function geminiTurn(t: Turn): Promise<AIChatResult> {
     : token ? { 'x-goog-api-key': token } : {};
   const res = await post(t, url, headers, geminiBody(t.req, t.model));
   if (!res.ok) throw httpError(res, await errorText(res));
-  return geminiResult(readSse(bodyOf(t, res)), t.onEvent, t.trace?.seen);
+  return geminiResult(eventsOf(t, res), t.onEvent, t.trace?.seen);
 }
 
 /** Google's Interactions API, with the key in `x-goog-api-key`. */
@@ -449,7 +455,7 @@ async function interactionsTurn(t: Turn): Promise<AIChatResult> {
     if (error.providerCode === 'rate_limit_exceeded' || error.providerCode === 'too_many_requests') throw new HttpError(error.status, error.message, { quota: 'minute', ...limit }, error);
     throw error;
   }
-  return interactionsResult(readSse(bodyOf(t, res)), t.onEvent, t.trace?.seen);
+  return interactionsResult(eventsOf(t, res), t.onEvent, t.trace?.seen);
 }
 
 /** Messages API: Anthropic itself (key or subscription), or another server serving it, such as OpenCode. */
@@ -491,7 +497,7 @@ async function anthropicTurn(t: Turn): Promise<AIChatResult> {
       if (!res.ok) throw httpError(res, await errorText(res));
     }
   }
-  return anthropicResult(readSse(bodyOf(t, res)), t.onEvent, t.trace?.seen);
+  return anthropicResult(eventsOf(t, res), t.onEvent, t.trace?.seen);
 }
 
 /** An assistant turn replaying a thinking block. */
@@ -560,7 +566,7 @@ async function responsesTurn(t: Turn): Promise<AIChatResult> {
     // ChatGPT's refusals in its own words; no protocol fall-through there, the Codex backend is Responses only.
     throw codex ? new HttpError(res.status, codexHttpError(res.status, text), rateLimitOf(res.status, res.headers, text), failureSource(res, text, { message: false })) : httpError(res, text);
   }
-  return codexResult(readSse(bodyOf(t, res)), codex ? codexFailure : providerFailure, t.onEvent, { providerText: !codex, server, seen: t.trace?.seen });
+  return codexResult(eventsOf(t, res), codex ? codexFailure : providerFailure, t.onEvent, { providerText: !codex, server, seen: t.trace?.seen });
 }
 
 /**
@@ -635,7 +641,7 @@ async function chatCompletionsTurn(t: Turn): Promise<AIChatResult> {
     t.trace?.resent('parameter', field);
     res = await send();
   }
-  return openaiResult(readSse(bodyOf(t, res)), t.onEvent, { keepReasoning: isDeepSeek(t.conn.baseUrl), keepDetails: isOpenRouter(t.conn.baseUrl), seen: t.trace?.seen });
+  return openaiResult(eventsOf(t, res), t.onEvent, { keepReasoning: isDeepSeek(t.conn.baseUrl), keepDetails: isOpenRouter(t.conn.baseUrl), seen: t.trace?.seen });
 }
 
 /* ── failures ────────────────────────────────────────────────────── */

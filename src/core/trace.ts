@@ -9,6 +9,7 @@ import { presetOf, type AIChatRequest, type AIChatResult, type AITrace, type AIT
 import { ANTHROPIC_BASE, apiRoot, isDeepSeek, isMeta, isOpenAi, isOpenRouter, isXai } from './http.js';
 import { requestIdOf } from './failure.js';
 import type { Connection } from './connection.js';
+import type { SseEvent } from './sse.js';
 
 /** The library's own refusal of a request, with its reason as data for the trace. */
 export class Refused extends Error {
@@ -25,7 +26,8 @@ const now = (): number => globalThis.performance?.now?.() ?? Date.now();
 
 /** Shapes of the well-known keys and tokens: a string holding one is left out wherever it turned up. */
 const SECRET = /(?:^|[^A-Za-z0-9])(?:sk-|gsk_|AIza|eyJ|xai-[A-Za-z0-9]{20}|csk-|r8_|hf_)/;
-const shaped = (value: unknown, shape: RegExp): string | undefined => (typeof value === 'string' && shape.test(value) && !SECRET.test(value) ? value : undefined);
+const matching = (value: unknown, shape: RegExp): string | undefined => (typeof value === 'string' && shape.test(value) ? value : undefined);
+const shaped = (value: unknown, shape: RegExp): string | undefined => (typeof value === 'string' && SECRET.test(value) ? undefined : matching(value, shape));
 const CODE = /^[A-Za-z0-9_.:-]{1,80}$/;
 const count = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 
@@ -83,7 +85,14 @@ export class Recorder {
   /** The worker's own part is over: the connection loaded, its token fresh. */
   ready(): void { this.setupMs = this.elapsed(); }
   output(): void { this.firstOutputMs ??= this.elapsed(); }
-  data(): void { this.lastDataMs = this.elapsed(); }
+
+  /** The stream's events, noting when each came; not the ones a server sends to keep the line open. */
+  async *watch(events: AsyncIterable<SseEvent>): AsyncGenerator<SseEvent> {
+    for await (const event of events) {
+      if (event.event !== 'ping' && event.event !== 'keepalive') this.lastDataMs = this.elapsed();
+      yield event;
+    }
+  }
 
   /** A request goes out; the function returned takes its response's headers. */
   request(json: string): (res: Response) => void {
@@ -92,8 +101,11 @@ export class Recorder {
     return (res) => {
       attempt.headersMs = this.elapsed();
       attempt.status = res.status;
-      const id = requestId(res.headers);
-      if (id) attempt.requestId = id;
+      // A host's `fetch` may answer with less than a `Response`: what the turn does not read must not fail it.
+      try {
+        const id = requestId(res.headers);
+        if (id) attempt.requestId = id;
+      } catch { /* no id */ }
     };
   }
 
@@ -114,17 +126,18 @@ export class Recorder {
   private record(result: AIChatResult): AITrace {
     const { req, conn, seen } = this;
     const { failure } = result;
+    const usage = counts(seen.usage);
     const reasoning = (['off', 'on', 'low', 'medium', 'high'] as const).find((level) => level === req.reasoning);
     return defined({
       v: 1 as const,
       id: randomId(),
-      traceId: shaped(this.traceId, /^[\w.:-]{1,64}$/),
+      traceId: matching(this.traceId, /^[\w.:-]{1,64}$/),
       startedAt: this.startedAt,
       durationMs: this.elapsed(),
       setupMs: this.setupMs,
       firstOutputMs: this.firstOutputMs,
       lastDataMs: this.lastDataMs,
-      connectionId: shaped(conn?.id, /^[\w.:-]{1,128}$/),
+      connectionId: matching(conn?.id, /^[\w.:-]{1,128}$/),
       kind: conn?.kind,
       ...(conn ? destinationOf(conn) : {}),
       protocol: this.protocol,
@@ -135,8 +148,8 @@ export class Recorder {
       ok: result.ok,
       stopReason: result.stopReason,
       toolCallCount: result.toolCalls?.length ?? (result.ok ? 0 : undefined),
-      usage: seen.usage && { ...seen.usage },
-      usagePartial: seen.usage && !result.ok ? true as const : undefined,
+      usage,
+      usagePartial: usage && !result.ok ? true as const : undefined,
       attempts: this.attempts,
       failure: failure && defined({
         kind: failure.kind,
@@ -163,13 +176,21 @@ function defined<T extends object>(fields: T): Defined<T> {
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as Defined<T>;
 }
 
+/** The token counts that are numbers, when both the main ones are: a server's JSON can hold anything in their place. */
+function counts(usage: Seen['usage']): Seen['usage'] {
+  if (!usage || count(usage.inputTokens) === undefined || count(usage.outputTokens) === undefined) return undefined;
+  return Object.fromEntries(Object.entries(usage).filter(([, value]) => count(value) !== undefined)) as Seen['usage'];
+}
+
 /** 32 hex characters, as an OpenTelemetry trace id is; `randomUUID` is missing on a page served over http. */
 function randomId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-/** A string's length in UTF-8, without building the bytes: a body can hold megabytes of images. */
+/** A string's length in UTF-8, without building the bytes: a body can hold megabytes of images. Node's own count where there is one, ten times quicker. */
 function utf8Length(text: string): number {
+  const { Buffer } = globalThis as { Buffer?: { byteLength?(text: string): number } };
+  if (typeof Buffer?.byteLength === 'function') return Buffer.byteLength(text);
   let bytes = text.length;
   for (let i = 0; i < text.length; i += 1) {
     const unit = text.charCodeAt(i);
