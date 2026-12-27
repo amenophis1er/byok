@@ -14,7 +14,7 @@ worker, and `chat()` with native tool calling for agents:
 - **Anthropic** — API key, Claude Pro/Max subscription OAuth (PKCE +
   paste-code, no redirect registration), or a pasted `claude setup-token`.
 - **OpenAI-compatible** — presets for OpenAI, Google Gemini, Meta, OpenRouter,
-  Vercel AI Gateway, Cloudflare Workers AI and AI Gateway, Groq, Mistral, xAI,
+  Vercel AI Gateway, Cloudflare Workers AI and AI Gateway, GreenPT, Groq, Mistral, xAI,
   DeepSeek, Together AI, Fireworks AI, Cerebras and Ollama (local or cloud),
   plus any other server that speaks `/chat/completions`.
 - **ChatGPT subscription** — the Codex device flow + Responses-API backend.
