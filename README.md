@@ -687,7 +687,8 @@ bare origin like `api.openai.com` or `localhost:11434` and keeps any other path
 as typed. `OPENAI_COMPATIBLE_PRESETS` lists the known roots, each an
 `OpenAiCompatiblePreset` with a stable `id`, its `label`, where a key is made
 (`keyUrl`), a `defaultModel` a picker can preselect before the listing
-answers, and `fields` for the `{placeholders}` of its URL: the Cloudflare
+answers (for example, GreenPT defaults to `deepseek-v4.1-flash-1214` and
+can also use `glm-5.4` with API credits), and `fields` for the `{placeholders}` of its URL: the Cloudflare
 ones contain `{account_id}` (and `{gateway_id}`) for the user to fill in, and a
 connection whose URL still has one is refused. `presetOf(baseUrl)` matches a
 URL back to its preset with the values its placeholders took, hosts compared

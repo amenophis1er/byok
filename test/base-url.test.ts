@@ -81,7 +81,7 @@ describe('normalizeBaseUrl', () => {
     for (const local of ['http://127.0.0.1:11434/v1', 'http://[::1]:11434/v1', 'http://LOCALHOST:11434', 'localhost:11434'.replace(/^/, 'http://')]) {
       expect(presetOf(local), local).toMatchObject({ preset: { id: 'ollama-local' }, values: {} });
     }
-    expect(presetOf('https://api.greenpt.ai/v1/')).toMatchObject({ preset: { id: 'greenpt', keyUrl: 'https://account.greenpt.ai/api/keys', defaultModel: 'glm-5.3-flash' } });
+    expect(presetOf('https://api.greenpt.ai/v1/')).toMatchObject({ preset: { id: 'greenpt', keyUrl: 'https://account.greenpt.ai/api/keys', defaultModel: 'deepseek-v4.1-flash-1214' } });
     expect(presetOf('https://API.Groq.com/openai/v1')).toMatchObject({ preset: { id: 'groq' } });
     expect(defaultLabel('openai-compatible', 'https://API.Groq.com/openai/v1')).toBe('Groq');
     // Not a preset: another path, another port, a placeholder still unfilled, a scheme that differs, not a URL.
