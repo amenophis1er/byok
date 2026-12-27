@@ -46,7 +46,7 @@ class TransportError extends Error {
 /** The caller's sink, with its exceptions told apart from the provider's, and `seen()` called once output has streamed to it — nothing streams to no sink. */
 function guarded(onEvent: ChatEventSink | undefined, seen: () => void, trace: Recorder | undefined): ChatEventSink {
   return (event) => {
-    if (event.type === 'text' || event.type === 'reasoning' || event.type === 'tool_call_start') trace?.output();
+    if (event.type !== 'usage') trace?.output();
     if (!onEvent) return;
     if (event.type !== 'usage') seen();
     try { onEvent(event); } catch (error) { throw new SinkError(error); }

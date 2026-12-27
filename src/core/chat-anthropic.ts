@@ -262,6 +262,8 @@ export async function anthropicResult(events: AsyncIterable<SseEvent>, onEvent?:
           partialJson.set(payload['index'], '');
           onEvent?.({ type: 'tool_call_start', id: String(block['id']), name: String(block['name']) });
         }
+        // Read here, with no event of their own: the provider's search, and reasoning the block opens with.
+        if (block.type === 'server_tool_use' || (block.type === 'thinking' && block['thinking'])) seen?.output?.();
         // A server tool's input streams the same way, but it is the provider's call, not the caller's.
         if (block.type === 'server_tool_use') partialJson.set(payload['index'], '');
         if (block.type === 'text' && typeof block['text'] === 'string' && block['text']) onEvent?.({ type: 'text', delta: block['text'] });

@@ -287,8 +287,8 @@ export async function codexResult(events: AsyncIterable<SseEvent>, failure: (bod
     }
     switch (event['type']) {
       case 'response.output_item.added':
+        if (/_call$/.test(String(event['item']?.type))) seen?.output?.(); // the provider's own search too
         if (event['item']?.type === 'function_call') {
-          seen?.output?.();
           const entry = call(event['item']);
           if (entry.name) announce(entry); // else once the name arrives, on `done`, or with the first arguments
         }
@@ -322,6 +322,8 @@ export async function codexResult(events: AsyncIterable<SseEvent>, failure: (bod
       case 'response.output_item.done': {
         const item = event['item'] ?? {};
         if (item && typeof item === 'object' && typeof item.type === 'string') items.push(item as Record<string, unknown>);
+        // An item sent whole, with no piece of it before.
+        if (/_call$/.test(String(item.type)) || (item.type === 'message' && item.content?.length) || (item.type === 'reasoning' && item.summary?.length)) seen?.output?.();
         if (item.type === 'web_search_call') {
           // One billed call; its action names the queries (`queries`, or the older `query`). The sources read come as the message's citations.
           searchCalls += 1;

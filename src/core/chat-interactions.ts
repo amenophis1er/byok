@@ -217,7 +217,7 @@ export async function interactionsResult(events: AsyncIterable<SseEvent>, onEven
       open.set(index, entry);
       if (start['type'] === 'model_output') { step['content'] = []; for (const piece of list(start['content'])) output(step, piece); }
       else if (start['type'] === 'thought') { step['summary'] = []; for (const piece of list(start['summary'])) thought(step, piece); }
-      else if (start['type'] === 'google_search_call') searched(start['arguments']);
+      else if (start['type'] === 'google_search_call') { seen?.output?.(); searched(start['arguments']); }
       else if (start['type'] === 'function_call') {
         // The API names every call; one without an id gets ours, in the replay too.
         if (typeof start['id'] !== 'string' || !start['id']) step['id'] = `call_${index}`;

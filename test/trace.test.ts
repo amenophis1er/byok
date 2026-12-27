@@ -281,9 +281,27 @@ describe('the first output is when it was read', () => {
     const { trace } = await traced(CLAUDE, [() => new Response(paused(anthropicSse(messages.slice(0, 3)), ...pings))]);
     expect(trace.durationMs - trace.lastDataMs!).toBeGreaterThanOrEqual(70);
     // an answer that says the word is still data
-    const said = { choices: [{ delta: { content: '"ping"' } }] };
+    const said = { model: 'ping', choices: [{ delta: { content: 'x' } }] };
     const { trace: other } = await traced(GROQ, [() => new Response(paused(openaiSse([completions[0]!], false), openaiSse([said], false)))]);
     expect(other.lastDataMs).toBeGreaterThanOrEqual(35);
+  });
+
+  it('the provider\'s own search counts, and what comes with no piece before it', async () => {
+    const first = async (connection: Connection, body: string) => (await traced(connection, [sse(body)])).trace.firstOutputMs;
+    const [, openai, claude, google, googleNew] = PROTOCOLS.map(([, connection]) => connection);
+    const block = (content_block: Record<string, unknown>) => anthropicSse([messages[0]!, { type: 'content_block_start', index: 0, content_block }]);
+    expect(await first(claude!, block({ type: 'server_tool_use', id: 's1', name: 'web_search', input: {} }))).toBeTypeOf('number');
+    expect(await first(claude!, block({ type: 'thinking', thinking: SAID, signature: 's' }))).toBeTypeOf('number');
+    expect(await first(claude!, block({ type: 'thinking', thinking: '' }))).toBeUndefined();
+    const item = (type: string, value: Record<string, unknown>) => openaiSse([responses[0]!, { type: `response.output_item.${type}`, item: { id: 'i1', ...value } }], false);
+    expect(await first(openai!, item('added', { type: 'web_search_call' }))).toBeTypeOf('number');
+    expect(await first(openai!, item('done', { type: 'web_search_call' }))).toBeTypeOf('number');
+    expect(await first(openai!, item('done', { type: 'message', content: [{ type: 'output_text', text: ANSWER }] }))).toBeTypeOf('number');
+    expect(await first(openai!, item('done', { type: 'reasoning', summary: [{ type: 'summary_text', text: SAID }] }))).toBeTypeOf('number');
+    expect(await first(openai!, item('added', { type: 'reasoning', summary: [] }))).toBeUndefined();
+    expect(await first(openai!, item('done', { type: 'reasoning', summary: [] }))).toBeUndefined();
+    expect(await first(googleNew!, openaiSse([{ event_type: 'step.start', index: 0, step: { type: 'google_search_call', id: 'g1', arguments: {} } }], false))).toBeTypeOf('number');
+    expect(await first(google!, openaiSse([{ candidates: [{ groundingMetadata: { webSearchQueries: [SAID] } }] }], false))).toBeTypeOf('number');
   });
 
   it('OpenRouter\'s reasoning details count', async () => {
