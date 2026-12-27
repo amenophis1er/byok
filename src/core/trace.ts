@@ -20,6 +20,8 @@ export class Refused extends Error {
 export interface Seen {
   model?: string;
   usage?: NonNullable<AIChatResult['usage']>;
+  /** Output was read which `onEvent` is only told of later: a tool call still without its name or arguments. */
+  output?(): void;
 }
 
 const now = (): number => globalThis.performance?.now?.() ?? Date.now();
@@ -28,6 +30,9 @@ const now = (): number => globalThis.performance?.now?.() ?? Date.now();
 const SECRET = /(?:^|[^A-Za-z0-9])(?:sk-|gsk_|AIza|eyJ|xai-[A-Za-z0-9]{20}|csk-|r8_|hf_)/;
 const matching = (value: unknown, shape: RegExp): string | undefined => (typeof value === 'string' && shape.test(value) ? value : undefined);
 const shaped = (value: unknown, shape: RegExp): string | undefined => (typeof value === 'string' && SECRET.test(value) ? undefined : matching(value, shape));
+/** An event that only keeps the line open, by its name or, sent without one, by its type. */
+const KEEP_ALIVE = /^(?:ping|keepalive)$/;
+const KEEP_ALIVE_DATA = /^\s*\{\s*"type"\s*:\s*"(?:ping|keepalive)"/;
 const CODE = /^[A-Za-z0-9_.:-]{1,80}$/;
 const count = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 
@@ -63,7 +68,7 @@ export function destinationOf(conn: Pick<Connection, 'kind' | 'baseUrl' | 'issue
 
 /** Watches one call from its start; `emit` gives the record to the host. */
 export class Recorder {
-  readonly seen: Seen = {};
+  readonly seen: Seen = { output: () => this.output() };
   /** The protocol being tried. */
   protocol?: Protocol;
   /** Why the library refused, when it did. */
@@ -89,7 +94,7 @@ export class Recorder {
   /** The stream's events, noting when each came; not the ones a server sends to keep the line open. */
   async *watch(events: AsyncIterable<SseEvent>): AsyncGenerator<SseEvent> {
     for await (const event of events) {
-      if (event.event !== 'ping' && event.event !== 'keepalive') this.lastDataMs = this.elapsed();
+      if (!KEEP_ALIVE.test(event.event) && !KEEP_ALIVE_DATA.test(event.data)) this.lastDataMs = this.elapsed();
       yield event;
     }
   }
@@ -100,12 +105,12 @@ export class Recorder {
     this.attempts.push(attempt);
     return (res) => {
       attempt.headersMs = this.elapsed();
-      attempt.status = res.status;
-      // A host's `fetch` may answer with less than a `Response`: what the turn does not read must not fail it.
+      // A host's `fetch` may answer with less than a `Response`, or nothing: that is the turn's to find, as it would without a trace.
       try {
+        attempt.status = res.status;
         const id = requestId(res.headers);
         if (id) attempt.requestId = id;
-      } catch { /* no id */ }
+      } catch { /* what could be read is there */ }
     };
   }
 
@@ -187,10 +192,10 @@ function randomId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-/** A string's length in UTF-8, without building the bytes: a body can hold megabytes of images. Node's own count where there is one, ten times quicker. */
+/** A string's length in UTF-8, without building the bytes: a body can hold megabytes of images. In Node, its own count, ten times quicker (a browser's stand-in for `Buffer` is slower than this). */
 function utf8Length(text: string): number {
-  const { Buffer } = globalThis as { Buffer?: { byteLength?(text: string): number } };
-  if (typeof Buffer?.byteLength === 'function') return Buffer.byteLength(text);
+  const { Buffer, process } = globalThis as { Buffer?: { byteLength(text: string): number }; process?: { versions?: { node?: string } } };
+  if (Buffer && process?.versions?.node) return Buffer.byteLength(text);
   let bytes = text.length;
   for (let i = 0; i < text.length; i += 1) {
     const unit = text.charCodeAt(i);

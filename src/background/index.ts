@@ -792,7 +792,15 @@ async function complete(req: AICompleteRequest): Promise<AIResult<string>> {
   const trace = new Recorder(turn);
   // What the trace tells when this ends before the turn does: storage that cannot be read, the on-device model.
   const ended: { result: AIChatResult } = { result: { ok: false, failure: { kind: 'request', streamed: false } } };
-  try { return await runComplete(turn, trace, ended); } finally { trace.emit(onTrace, ended.result); }
+  const failed = ended.result;
+  try {
+    return await runComplete(turn, trace, ended);
+  } catch (error) {
+    ended.result = failed; // an answer that came and could not be handed over is a failure to the caller
+    throw error;
+  } finally {
+    trace.emit(onTrace, ended.result);
+  }
 }
 
 async function runComplete(turn: AIChatRequest, trace?: Recorder, ended?: { result: AIChatResult }): Promise<AIResult<string>> {

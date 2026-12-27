@@ -245,7 +245,42 @@ describe('the times', () => {
   });
 });
 
+describe('the first output is when it was read', () => {
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const paused = (...pieces: string[]) => new ReadableStream<Uint8Array>({ async pull(controller) {
+    const next = pieces.shift();
+    if (next === undefined) { controller.close(); return; }
+    controller.enqueue(new TextEncoder().encode(next));
+    await wait(40);
+  } }, { highWaterMark: 0 });
+
+  it('a call whose name and arguments are still coming counts, on both of OpenAI\'s protocols', async () => {
+    const open = { choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: TOOL, arguments: '' } }] } }] };
+    const args = { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '{}' } }] }, finish_reason: 'tool_calls' }] };
+    const whole = await traced(GROQ, [() => new Response(paused(openaiSse([open], false), openaiSse([args])))]);
+    expect(whole.trace.ok).toBe(true);
+    expect(whole.trace.lastDataMs! - whole.trace.firstOutputMs!).toBeGreaterThanOrEqual(35);
+    expect((await traced(GROQ, [sse(openaiSse([open], false))])).trace.firstOutputMs).toBeTypeOf('number');
+    const added = { type: 'response.output_item.added', item: { type: 'function_call', id: 'i1', call_id: 'call_1', arguments: '' } };
+    expect((await traced(OPENAI, [sse(openaiSse([added], false))])).trace.firstOutputMs).toBeTypeOf('number');
+  });
+
+  it('a ping sent without its event name is not data either', async () => {
+    const ping = 'data: {"type": "ping"}\n\n';
+    const { trace } = await traced(CLAUDE, [() => new Response(paused(anthropicSse(messages.slice(0, 3)), ping, ping))]);
+    expect(trace.durationMs - trace.lastDataMs!).toBeGreaterThanOrEqual(70);
+  });
+});
+
 describe('it only watches', () => {
+  it('a host `fetch` that answers with nothing fails the same with it', async () => {
+    const nothing = [undefined, { get status(): number { throw new TypeError('x'); }, get ok(): boolean { throw new TypeError('x'); } }];
+    for (const answer of nothing) {
+      const plain = await chat(GROQ, KEY, req, { fetch: async () => answer as never });
+      expect((await traced(GROQ, [() => answer as never])).result).toEqual(plain);
+    }
+  });
+
   it('a host `fetch` that answers with less than a Response still answers', async () => {
     const bare = () => ({ ok: true, status: 200, headers: {}, body: new Response(openaiSse(completions)).body }) as unknown as Response;
     const { result, trace } = await traced(GROQ, [bare]);
@@ -319,13 +354,13 @@ describe('what comes from outside', () => {
     expect(own.trace).toMatchObject({ traceId: 'run_sk-7', connectionId: 'org_sk-9' });
   });
 
-  it('counts bytes the same where there is no Buffer', async () => {
+  it('counts bytes the same outside Node, whatever stands in for Buffer there', async () => {
     let sent = '';
     const fetch = async (_url: string | URL, init?: RequestInit) => { sent = init!.body as string; return new Response(openaiSse(completions)); };
     let size = 0;
-    const { byteLength } = Buffer;
-    (Buffer as { byteLength?: unknown }).byteLength = undefined;
-    try { await chat(GROQ, KEY, { ...req, system: 'é € 😀 \\ud83d' }, { fetch, onTrace: (t) => { size = t.attempts[0]!.requestBytes; } }); } finally { Buffer.byteLength = byteLength; }
+    vi.stubGlobal('process', undefined);
+    vi.stubGlobal('Buffer', { byteLength: () => -1 });
+    try { await chat(GROQ, KEY, { ...req, system: 'é € 😀 \\ud83d' }, { fetch, onTrace: (t) => { size = t.attempts[0]!.requestBytes; } }); } finally { vi.unstubAllGlobals(); }
     expect(size).toBe(new TextEncoder().encode(sent).length);
   });
 

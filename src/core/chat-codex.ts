@@ -288,6 +288,7 @@ export async function codexResult(events: AsyncIterable<SseEvent>, failure: (bod
     switch (event['type']) {
       case 'response.output_item.added':
         if (event['item']?.type === 'function_call') {
+          seen?.output?.();
           const entry = call(event['item']);
           if (entry.name) announce(entry); // else once the name arrives, on `done`, or with the first arguments
         }

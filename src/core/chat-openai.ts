@@ -406,6 +406,7 @@ export async function openaiResult(events: AsyncIterable<SseEvent>, onEvent?: Ch
     if (keepDetails && Array.isArray(delta['reasoning_details'])) for (const piece of delta['reasoning_details']) addReasoningDetail(details, piece);
     if (thought) { reasoning += thought; onEvent?.({ type: 'reasoning', delta: thought }); }
     if (typeof delta['content'] === 'string') splitter.push(delta['content']);
+    if (delta['content'] || delta['tool_calls']?.length) seen?.output?.(); // the splitter and an unsettled call hold theirs back
     for (const piece of delta['tool_calls'] ?? []) {
       const index = typeof piece['index'] === 'number' ? piece['index'] : fragments.size;
       const current = fragments.get(index) ?? { id: '', name: '', args: '' };

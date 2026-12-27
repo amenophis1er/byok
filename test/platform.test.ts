@@ -219,6 +219,13 @@ describe('a host of its own (useAiPlatform)', () => {
     expect(await ask(handle, { type: 'd:ai-complete', system: '', prompt: 'q' })).toEqual({ ok: false, error: 'the disk said no' });
     expect(traces.at(-1)).toMatchObject({ ok: false, failure: { kind: 'request' }, attempts: [] });
     expect(traces.length).toBe(7);
+    // and one whose answer came but could not be handed over is the failure its caller saw
+    let reads = 0;
+    useAiPlatform({ ...host.platform, local: { ...host.platform.local, get: async (k) => { if (k === 'aiConnectDebug' && ++reads > 1) throw new Error('the disk said no'); return host.platform.local.get(k); } } });
+    await ask(handle, { type: 'd:ai-set-active', id });
+    expect(await ask(handle, { type: 'd:ai-complete', system: '', prompt: 'q' })).toEqual({ ok: false, error: 'the disk said no' });
+    expect(traces.at(-1)).toMatchObject({ ok: false, failure: { kind: 'request' }, attempts: [{ status: 200 }] });
+    expect(traces.length).toBe(8);
   });
 
   it('the time before the turn covers the token refresh', async () => {
