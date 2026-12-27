@@ -234,6 +234,7 @@ describe('the times', () => {
     const gaps = [one!.headersMs! - one!.startedMs, two!.headersMs! - two!.startedMs, trace.firstOutputMs! - two!.headersMs!, trace.lastDataMs! - trace.firstOutputMs!];
     expect(gaps[0]).toBeGreaterThanOrEqual(17);
     for (const gap of gaps.slice(1)) expect(gap).toBeGreaterThanOrEqual(35);
+    expect(trace.lastDataMs! - trace.firstOutputMs!).toBeGreaterThanOrEqual(75); // the first output, not the tool call after it
     expect(two!.startedMs).toBeGreaterThanOrEqual(one!.headersMs!);
     expect(trace.durationMs).toBeGreaterThanOrEqual(trace.lastDataMs!);
   });
