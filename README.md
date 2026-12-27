@@ -14,7 +14,7 @@ worker, and `chat()` with native tool calling for agents:
 - **Anthropic** — API key, Claude Pro/Max subscription OAuth (PKCE +
   paste-code, no redirect registration), or a pasted `claude setup-token`.
 - **OpenAI-compatible** — presets for OpenAI, Google Gemini, Meta, OpenRouter,
-  Vercel AI Gateway, Cloudflare Workers AI and AI Gateway, Groq, Mistral, xAI,
+  Vercel AI Gateway, Cloudflare Workers AI and AI Gateway, GreenPT, Groq, Mistral, xAI,
   DeepSeek, Together AI, Fireworks AI, Cerebras and Ollama (local or cloud),
   plus any other server that speaks `/chat/completions`.
 - **ChatGPT subscription** — the Codex device flow + Responses-API backend.
@@ -687,7 +687,8 @@ bare origin like `api.openai.com` or `localhost:11434` and keeps any other path
 as typed. `OPENAI_COMPATIBLE_PRESETS` lists the known roots, each an
 `OpenAiCompatiblePreset` with a stable `id`, its `label`, where a key is made
 (`keyUrl`), a `defaultModel` a picker can preselect before the listing
-answers, and `fields` for the `{placeholders}` of its URL: the Cloudflare
+answers (for example, GreenPT defaults to `deepseek-v4.1-flash-1214` and
+can also use `glm-5.4` with API credits), and `fields` for the `{placeholders}` of its URL: the Cloudflare
 ones contain `{account_id}` (and `{gateway_id}`) for the user to fill in, and a
 connection whose URL still has one is refused. `presetOf(baseUrl)` matches a
 URL back to its preset with the values its placeholders took, hosts compared
