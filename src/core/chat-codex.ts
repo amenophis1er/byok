@@ -233,7 +233,7 @@ export const codexFailure = (body: string): string => codexHttpError(0, body).re
 /** Whether an item is output already: a call, the provider's own search included, or a message or reasoning with words in it. */
 function holdsOutput(item: Record<string, any> | null | undefined): boolean {
   if (/_call$/.test(String(item?.['type']))) return true;
-  return [item?.['content'], item?.['summary']].some((parts) => Array.isArray(parts) && parts.some((part) => part?.text || part?.refusal));
+  return [item?.['content'], item?.['summary']].some((parts) => Array.isArray(parts) && parts.some((part) => part?.text));
 }
 
 /** A response's token counts, when it gives both. `input_tokens` counts the whole prompt, cached included; the cached part is in its details. */
