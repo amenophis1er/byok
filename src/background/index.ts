@@ -19,6 +19,7 @@ import {
   type AIResult,
   type AISaveConnectionRequest,
   type AISetActiveRequest,
+  type AITraceSink,
   type AuthMode,
   type ConnectionView,
   type ModelInfo,
@@ -27,7 +28,8 @@ import {
 } from '../types.js';
 import { configureCryptoDb, type EncBlob } from './crypto.js';
 import { chromePlatform, type AiPlatform } from './platform.js';
-import { chat as coreChat, networkCause, TIMED_OUT } from '../core/chat.js';
+import { networkCause, runChat, TIMED_OUT } from '../core/chat.js';
+import { Recorder, Refused } from '../core/trace.js';
 import { listModels as coreListModels } from '../core/models.js';
 import { protocolOf, type Connection } from '../core/connection.js';
 import { HttpError, apiRoot, rateLimitFields, type ConnectionCredential } from '../core/http.js';
@@ -99,6 +101,11 @@ export interface AiHandlerOptions {
   opencodeClientId?: string;
   /** The `originator` header ChatGPT (Codex) requests carry, naming the client. Default `codex_cli_rs`, the Codex CLI's. */
   codexOriginator?: string;
+  /**
+   * Gets one record of each chat turn and completion when it ends, those that failed before the turn (no connection, a token
+   * refresh refused) included: times, tokens, each request made, the kind of failure. No prompt, answer, tool name or key is in it.
+   */
+  onTrace?: AITraceSink;
 }
 
 interface Resolved {
@@ -110,6 +117,7 @@ interface Resolved {
   openConsentTab: boolean;
   opencodeClientId: string;
   codexOriginator?: string;
+  onTrace?: AITraceSink;
 }
 
 let opts: Resolved = resolve({});
@@ -144,6 +152,7 @@ function resolve(o: AiHandlerOptions): Resolved {
     openConsentTab: o.openConsentTab ?? true,
     opencodeClientId: o.opencodeClientId ?? 'byok',
     ...(o.codexOriginator ? { codexOriginator: o.codexOriginator } : {}),
+    ...(o.onTrace ? { onTrace: o.onTrace } : {}),
   };
 }
 
@@ -772,16 +781,38 @@ async function listModels(req: AIListModelsRequest): Promise<AIResult<ModelInfo[
 
 
 async function complete(req: AICompleteRequest): Promise<AIResult<string>> {
-  const cfg = await load();
-  const conn = cfg.connections.find((c) => c.id === cfg.activeId);
-  // The on-device model runs in a page context (needs the page + user gesture); the worker should never be asked to do it.
-  if (conn?.kind === 'chrome-builtin') return { ok: false, error: 'The on-device model runs in the page, not the worker.' };
-  const result = await chat({
+  const { onTrace } = opts;
+  const turn: AIChatRequest = {
     system: req.system,
     messages: [{ role: 'user', content: req.prompt }],
     maxTokens: req.maxTokens ?? 1024,
     timeoutMs: COMPLETE_TIMEOUT_MS,
-  });
+  };
+  if (!onTrace) return runComplete(turn);
+  const trace = new Recorder(turn);
+  // What the trace tells when this ends before the turn does: storage that cannot be read, the on-device model.
+  const ended: { result: AIChatResult } = { result: { ok: false, failure: { kind: 'request', streamed: false } } };
+  const failed = ended.result;
+  try {
+    return await runComplete(turn, trace, ended);
+  } catch (error) {
+    ended.result = failed; // an answer that came and could not be handed over is a failure to the caller
+    throw error;
+  } finally {
+    trace.emit(onTrace, ended.result);
+  }
+}
+
+async function runComplete(turn: AIChatRequest, trace?: Recorder, ended?: { result: AIChatResult }): Promise<AIResult<string>> {
+  const cfg = await load();
+  const conn = cfg.connections.find((c) => c.id === cfg.activeId);
+  // The on-device model runs in a page context (needs the page + user gesture); the worker should never be asked to do it.
+  if (conn?.kind === 'chrome-builtin') {
+    if (trace) { trace.connection(conn); trace.reason = 'unsupported'; }
+    return { ok: false, error: 'The on-device model runs in the page, not the worker.' };
+  }
+  const result = await workerChat(turn, {}, trace);
+  if (ended) ended.result = result;
   if (!result.ok) {
     return {
       ok: false,
@@ -805,32 +836,44 @@ async function complete(req: AICompleteRequest): Promise<AIResult<string>> {
  * rather than send the conversation somewhere the run did not start. The turn
  * itself is the core's `chat()`, with the connection's credential.
  */
-export async function chat(req: AIChatRequest, options: { signal?: AbortSignal } = {}): Promise<AIChatResult> {
+export async function chat(req: AIChatRequest, options: { signal?: AbortSignal; /** Your own id for the call's trace (`AITrace.traceId`). */ traceId?: string } = {}): Promise<AIChatResult> {
+  const { onTrace } = opts;
+  if (!onTrace) return workerChat(req, options);
+  const trace = new Recorder(req, options.traceId);
+  const result = await workerChat(req, options, trace);
+  trace.emit(onTrace, result);
+  return result;
+}
+
+async function workerChat(req: AIChatRequest, options: { signal?: AbortSignal }, trace?: Recorder): Promise<AIChatResult> {
   if (options.signal?.aborted) return { ok: false, error: 'Stopped.', failure: { kind: 'stopped', streamed: false } };
   try {
     const cfg = await load();
     const id = req.connectionId ?? cfg.activeId;
     const conn = cfg.connections.find((c) => c.id === id);
     if (!conn) {
-      throw new Error(req.connectionId
+      throw new Refused(req.connectionId
         ? 'The AI connection this run started with no longer exists. Start a new run.'
-        : `No AI connection selected. ${opts.settingsHint}`);
+        : `No AI connection selected. ${opts.settingsHint}`, 'no-connection');
     }
+    trace?.connection(conn);
     if (req.connectionRevision !== undefined && (conn.revision ?? 0) !== req.connectionRevision) {
-      throw new Error('The AI connection was changed during this run. Start a new run to use the new settings.');
+      throw new Refused('The AI connection was changed during this run. Start a new run to use the new settings.', 'connection-changed');
     }
-    if (conn.kind === 'chrome-builtin') throw new Error('The on-device model has no tool calling.');
+    if (conn.kind === 'chrome-builtin') throw new Refused('The on-device model has no tool calling.', 'unsupported');
     // The limit covers the token refresh as well as the turn.
     const started = Date.now();
     // `timeoutMs: 0` leaves the turn unlimited; the refresh keeps the default limit.
     const limit = req.timeoutMs || CHAT_TIMEOUT_MS;
     const credential = await withTimeout(credentialFor(conn), limit);
     const debug = await debugOn();
-    return await coreChat({ ...conn, originator: opts.codexOriginator }, credential, req, {
+    trace?.ready();
+    return await runChat({ ...conn, originator: opts.codexOriginator }, credential, req, {
       signal: options.signal, timeoutMs: req.timeoutMs === 0 ? 0 : Math.max(1, limit - (Date.now() - started)),
       debug: debug ? dlog : undefined, settingsHint: opts.settingsHint,
-    });
+    }, trace);
   } catch (error) {
+    if (trace && error instanceof Refused) trace.reason = error.reason;
     // The worker's own failures, before the turn went out: as data too, with nothing streamed.
     if (options.signal?.aborted) return { ok: false, error: 'Stopped.', failure: { kind: 'stopped', streamed: false } };
     if (error === TIMEOUT) return { ok: false, error: TIMED_OUT, failure: { kind: 'timeout', timeout: 'total', streamed: false } };
@@ -924,8 +967,8 @@ export function createAiMessageHandler(
         answer(complete(message as AICompleteRequest));
         return true;
       case `${p}:ai-chat`: {
-        const { type: _type, ...request } = message as AIChatMessageRequest;
-        answer(chat(request));
+        const { type: _type, traceId, ...request } = message as AIChatMessageRequest;
+        answer(chat(request, { traceId }));
         return true;
       }
       case `${p}:ai-anthropic-login-start`:

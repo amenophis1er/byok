@@ -28,6 +28,7 @@ import type { ChatEventSink } from './events.js';
 import { chatCompletionsState, deepseekReasoning, openrouterReasoning, tagged } from './provider-state.js';
 import { GEMINI_SIGNATURE_PLACEHOLDER, checksSignatures } from './chat-gemini.js';
 import { endedEarly, streamFailure } from './failure.js';
+import type { Seen } from './trace.js';
 import { functionTools, webSearchTool } from './tools.js';
 import { isDeepSeek, isMeta, isOpenAi, isOpenRouter, isXai } from './http.js';
 
@@ -351,7 +352,7 @@ export function addReasoningDetail(details: Array<Record<string, unknown>>, piec
 }
 
 /** The Chat Completions stream, assembled into one turn. `keepDetails` puts OpenRouter's `reasoning_details` in the state. `keepReasoning` puts its `reasoning_content` in the state, as sent, for a server that asks for it back (DeepSeek). */
-export async function openaiResult(events: AsyncIterable<SseEvent>, onEvent?: ChatEventSink, { keepReasoning = false, keepDetails = false }: { keepReasoning?: boolean; keepDetails?: boolean } = {}): Promise<AIChatResult> {
+export async function openaiResult(events: AsyncIterable<SseEvent>, onEvent?: ChatEventSink, { keepReasoning = false, keepDetails = false, seen }: { keepReasoning?: boolean; keepDetails?: boolean; seen?: Seen } = {}): Promise<AIChatResult> {
   let reasoningContent = '';
   const details: Array<Record<string, unknown>> = [];
   let text = '';
@@ -381,7 +382,10 @@ export async function openaiResult(events: AsyncIterable<SseEvent>, onEvent?: Ch
       const error = chunk['error'];
       return streamFailure(typeof error === 'string' ? error : String(error['message'] ?? 'the stream reported an error'), typeof error === 'object' ? error['code'] ?? error['type'] : undefined);
     }
-    if (typeof chunk['model'] === 'string' && chunk['model']) model = chunk['model'];
+    if (typeof chunk['model'] === 'string' && chunk['model']) {
+      model = chunk['model'];
+      if (seen) seen.model = model;
+    }
     if (chunk['usage']) {
       // prompt_tokens counts the whole prompt, cached included; the cached part is in its details (OpenAI, OpenRouter).
       const cached = chunk['usage']['prompt_tokens_details']?.['cached_tokens'];
@@ -391,6 +395,7 @@ export async function openaiResult(events: AsyncIterable<SseEvent>, onEvent?: Ch
         ...(typeof cached === 'number' ? { cacheReadTokens: cached } : {}),
         ...(typeof thought === 'number' ? { reasoningTokens: thought } : {}),
       };
+      if (seen && typeof chunk['usage']['prompt_tokens'] === 'number' && typeof chunk['usage']['completion_tokens'] === 'number') seen.usage = usage;
     }
     const choice = chunk['choices']?.[0];
     if (!choice) continue;
@@ -401,6 +406,8 @@ export async function openaiResult(events: AsyncIterable<SseEvent>, onEvent?: Ch
     if (keepDetails && Array.isArray(delta['reasoning_details'])) for (const piece of delta['reasoning_details']) addReasoningDetail(details, piece);
     if (thought) { reasoning += thought; onEvent?.({ type: 'reasoning', delta: thought }); }
     if (typeof delta['content'] === 'string') splitter.push(delta['content']);
+    // Told of here, as `onEvent` may not be yet: the splitter and an unsettled call hold theirs back, and OpenRouter's details are only kept.
+    if (delta['content'] || delta['tool_calls']?.length || (Array.isArray(delta['reasoning_details']) && delta['reasoning_details'].some((piece) => piece?.['text'] || piece?.['summary']))) seen?.output?.();
     for (const piece of delta['tool_calls'] ?? []) {
       const index = typeof piece['index'] === 'number' ? piece['index'] : fragments.size;
       const current = fragments.get(index) ?? { id: '', name: '', args: '' };

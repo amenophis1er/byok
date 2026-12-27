@@ -26,6 +26,7 @@ import type { SseEvent } from './sse.js';
 import type { ChatEventSink } from './events.js';
 import { interactionsState, tagged } from './provider-state.js';
 import { endedEarly, streamFailure } from './failure.js';
+import type { Seen } from './trace.js';
 import { googleDayQuota } from './rate-limit.js';
 import { functionTools, webSearchTool } from './tools.js';
 import { GEMINI_DEFAULT_MAX_TOKENS, GEMINI_SIGNATURE_PLACEHOLDER, checksSignatures, geminiLevel } from './chat-gemini.js';
@@ -126,7 +127,7 @@ interface Open { step: Step; args: string; stopped: boolean; closed: boolean }
 const hasArguments = (step: Step): boolean => isObject(step['arguments']) && Object.keys(step['arguments']).length > 0;
 
 /** Rebuild the turn from its events. Anything short of `interaction.completed` is a failure. */
-export async function interactionsResult(events: AsyncIterable<SseEvent>, onEvent?: ChatEventSink): Promise<AIChatResult> {
+export async function interactionsResult(events: AsyncIterable<SseEvent>, onEvent?: ChatEventSink, seen?: Seen): Promise<AIChatResult> {
   const open = new Map<number, Open>();
   let status: string | undefined;
   let blocked: string | undefined;
@@ -187,7 +188,10 @@ export async function interactionsResult(events: AsyncIterable<SseEvent>, onEven
     }
     const interaction = event['interaction'];
     if (isObject(interaction)) {
-      if (typeof interaction['model'] === 'string' && interaction['model']) model = interaction['model'];
+      if (typeof interaction['model'] === 'string' && interaction['model']) {
+        model = interaction['model'];
+        if (seen) seen.model = model;
+      }
       const u = interaction['usage'];
       if (isObject(u) && typeof u['total_input_tokens'] === 'number') {
         const count = (key: string): number | undefined => (typeof u[key] === 'number' ? (u[key] as number) : undefined);
@@ -199,6 +203,7 @@ export async function interactionsResult(events: AsyncIterable<SseEvent>, onEven
           ...(count('total_thought_tokens') !== undefined ? { reasoningTokens: count('total_thought_tokens')! } : {}),
           ...(typeof billed === 'number' ? { webSearchRequests: billed } : {}),
         };
+        if (seen && (count('total_output_tokens') ?? count('total_thought_tokens')) !== undefined) seen.usage = usage;
       }
       if (event['event_type'] === 'interaction.completed') status = String(interaction['status'] ?? 'completed');
       continue;
@@ -212,7 +217,7 @@ export async function interactionsResult(events: AsyncIterable<SseEvent>, onEven
       open.set(index, entry);
       if (start['type'] === 'model_output') { step['content'] = []; for (const piece of list(start['content'])) output(step, piece); }
       else if (start['type'] === 'thought') { step['summary'] = []; for (const piece of list(start['summary'])) thought(step, piece); }
-      else if (start['type'] === 'google_search_call') searched(start['arguments']);
+      else if (start['type'] === 'google_search_call') { seen?.output?.(); searched(start['arguments']); }
       else if (start['type'] === 'function_call') {
         // The API names every call; one without an id gets ours, in the replay too.
         if (typeof start['id'] !== 'string' || !start['id']) step['id'] = `call_${index}`;

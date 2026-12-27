@@ -51,9 +51,11 @@ export interface ChatOptions extends RequestOptions {
     debug?: (label: string, data: unknown) => void;
     idleTimeoutMs?: number;
     onEvent?: ChatEventSink;
+    onTrace?: AITraceSink;
     settingsHint?: string;
     signal?: AbortSignal;
     timeoutMs?: number;
+    traceId?: string;
 }
 
 // @public

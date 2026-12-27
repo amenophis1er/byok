@@ -22,6 +22,7 @@ import type { AIChatRequest, AIChatResult, AIContentPart, AIMessage, AIServerToo
 import type { SseEvent } from './sse.js';
 import type { ChatEventSink } from './events.js';
 import { endedEarly, streamFailure } from './failure.js';
+import { Refused, type Seen } from './trace.js';
 import { bodyRateLimit, type RateLimit } from './rate-limit.js';
 import { lowestEffort, refusesEffort } from './chat-openai.js';
 import { deepseekReasoning, responsesState, tagged, type ResponsesServer } from './provider-state.js';
@@ -179,7 +180,7 @@ export function codexBody(req: AIChatRequest, model: string, { maxOutputTokens =
  */
 function webSearchItem(tool: AIServerTool, model: string, server?: ResponsesServer): Item {
   if (server === 'deepseek') {
-    if (tool.allowedDomains?.length || tool.blockedDomains?.length) throw new Error('DeepSeek\'s web search takes no domain list: leave allowedDomains and blockedDomains out for it.');
+    if (tool.allowedDomains?.length || tool.blockedDomains?.length) throw new Refused('DeepSeek\'s web search takes no domain list: leave allowedDomains and blockedDomains out for it.', 'unsupported');
     return { type: /^deepseek-v4-pro(?:-|$)/i.test(model) ? 'web_search' : 'deepseek_web_search' };
   }
   const location = approximateLocation(tool);
@@ -229,13 +230,27 @@ function comeBack(body: string, providerText: boolean): RateLimit {
 /** A failure event's body in words, the ChatGPT way: without the provider's text. */
 export const codexFailure = (body: string): string => codexHttpError(0, body).replace(' (HTTP 0)', '');
 
+/** Whether an item is output already: a call, the provider's own search included, or a message or reasoning with words in it. */
+function holdsOutput(item: Record<string, any> | null | undefined): boolean {
+  if (item?.['type'] === 'function_call' || item?.['type'] === 'web_search_call') return true;
+  return [item?.['content'], item?.['summary']].some((parts) => Array.isArray(parts) && parts.some((part) => part?.text));
+}
+
+/** A response's token counts, when it gives both. `input_tokens` counts the whole prompt, cached included; the cached part is in its details. */
+function usageOf(u: Record<string, any> | null | undefined): AIChatResult['usage'] {
+  if (typeof u?.['input_tokens'] !== 'number' || typeof u['output_tokens'] !== 'number') return undefined;
+  const cached = u['input_tokens_details']?.cached_tokens;
+  const reasoned = u['output_tokens_details']?.reasoning_tokens;
+  return { inputTokens: u['input_tokens'], outputTokens: u['output_tokens'], ...(typeof cached === 'number' ? { cacheReadTokens: cached } : {}), ...(typeof reasoned === 'number' ? { reasoningTokens: reasoned } : {}) };
+}
+
 /**
  * The Responses stream, assembled into one turn. The result counts only once
  * `response.completed` (or `response.incomplete`) has arrived; `error` and
  * `response.failed` are failures (worded by `failure`), and so is a stream
  * that ends before either.
  */
-export async function codexResult(events: AsyncIterable<SseEvent>, failure: (body: string) => string = codexFailure, onEvent?: ChatEventSink, { providerText = failure !== codexFailure, server }: { /** Whether the provider's own words may come through (never ChatGPT's): here, the model a quota names. */ providerText?: boolean; /** Named in the turn's state, when only it can read the items back. */ server?: ResponsesServer } = {}): Promise<AIChatResult> {
+export async function codexResult(events: AsyncIterable<SseEvent>, failure: (body: string) => string = codexFailure, onEvent?: ChatEventSink, { providerText = failure !== codexFailure, server, seen }: { /** Whether the provider's own words may come through (never ChatGPT's): here, the model a quota names. */ providerText?: boolean; /** Named in the turn's state, when only it can read the items back. */ server?: ResponsesServer; seen?: Seen } = {}): Promise<AIChatResult> {
   const texts = new Map<string, string>();
   const calls = new Map<string, { callId: string; name: string; args: string; gotDelta: boolean; started?: boolean; ended?: boolean; incomplete?: boolean }>();
   const announce = (entry: { callId: string; name: string; started?: boolean }) => {
@@ -271,8 +286,14 @@ export async function codexResult(events: AsyncIterable<SseEvent>, failure: (bod
     let event: Record<string, any>;
     try { event = JSON.parse(data) as Record<string, any>; } catch { return streamFailure('Malformed stream chunk.'); }
     const itemId = typeof event['item_id'] === 'string' ? event['item_id'] : '';
+    // Every event about the response itself (created, failed) names its model, and may count its tokens: all a failed turn leaves.
+    if (seen && event['response'] && typeof event['response'] === 'object') {
+      if (typeof event['response'].model === 'string' && event['response'].model) seen.model = event['response'].model;
+      seen.usage = usageOf(event['response'].usage) ?? seen.usage;
+    }
     switch (event['type']) {
       case 'response.output_item.added':
+        if (holdsOutput(event['item'])) seen?.output?.();
         if (event['item']?.type === 'function_call') {
           const entry = call(event['item']);
           if (entry.name) announce(entry); // else once the name arrives, on `done`, or with the first arguments
@@ -307,6 +328,7 @@ export async function codexResult(events: AsyncIterable<SseEvent>, failure: (bod
       case 'response.output_item.done': {
         const item = event['item'] ?? {};
         if (item && typeof item === 'object' && typeof item.type === 'string') items.push(item as Record<string, unknown>);
+        if (holdsOutput(item)) seen?.output?.(); // sent whole, with no piece of it before
         if (item.type === 'web_search_call') {
           // One billed call; its action names the queries (`queries`, or the older `query`). The sources read come as the message's citations.
           searchCalls += 1;
@@ -344,14 +366,12 @@ export async function codexResult(events: AsyncIterable<SseEvent>, failure: (bod
         const response = event['response'] ?? {};
         const u = response.usage ?? {};
         if (typeof response.model === 'string' && response.model) model = response.model;
-        // input_tokens counts the whole prompt, cached included; the cached part is in its details.
-        if (typeof u.input_tokens === 'number' && typeof u.output_tokens === 'number') {
-          const cached = u.input_tokens_details?.cached_tokens;
-          const reasoned = u.output_tokens_details?.reasoning_tokens;
-          usage = { inputTokens: u.input_tokens, outputTokens: u.output_tokens, ...(typeof cached === 'number' ? { cacheReadTokens: cached } : {}), ...(typeof reasoned === 'number' ? { reasoningTokens: reasoned } : {}) };
+        usage = usageOf(u);
+        if (usage) {
           // DeepSeek's calls include the pages it opens; it counts its searches itself, and says nothing when there were none.
           const searched = server === 'deepseek' ? u.server_tool_use?.tool_search : searchCalls;
           if (typeof searched === 'number' && searched > 0) usage.webSearchRequests = searched;
+          if (seen) seen.usage = usage;
         }
         incomplete = event['type'] === 'response.incomplete' || response.status === 'incomplete';
         if (typeof response.incomplete_details?.reason === 'string') incompleteReason = response.incomplete_details.reason;

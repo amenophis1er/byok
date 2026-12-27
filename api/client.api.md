@@ -22,7 +22,9 @@ export interface AiClient {
     }): Promise<AIResult<{
         id: string;
     }>>;
-    chat(input: AIChatRequest): Promise<AIChatResult>;
+    chat(input: AIChatRequest & {
+        traceId?: string;
+    }): Promise<AIChatResult>;
     // (undocumented)
     chatgptLoginPoll(label: string): Promise<AIResult<AIChatgptPoll>>;
     // (undocumented)

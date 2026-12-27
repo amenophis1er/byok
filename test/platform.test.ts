@@ -4,6 +4,7 @@ import { webcrypto } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openaiSse, streamOf } from './helpers.js';
 import { chat, createAiMessageHandler, useAiPlatform, type AiPlatform, type EncBlob } from '../src/background/index.js';
+import type { AITrace } from '../src/types.js';
 
 /** A host's own: maps for storage, a key of its own for the secrets (as a daemon would keep one in the system's keychain). */
 async function memoryPlatform() {
@@ -179,5 +180,65 @@ describe('a host of its own (useAiPlatform)', () => {
     const opening = createAiMessageHandler({ prefix: 'd' });
     const again = await ask(opening, { type: 'd:ai-anthropic-login-start' });
     expect(host.opened).toEqual([again.data.authorizeUrl]);
+  });
+
+  it('the worker traces its calls, those that end before a request included, once each', async () => {
+    vi.stubGlobal('chrome', undefined);
+    const host = await memoryPlatform();
+    useAiPlatform(host.platform);
+    const traces: AITrace[] = [];
+    const handle = createAiMessageHandler({ prefix: 'd', openConsentTab: false, onTrace: (trace) => { traces.push(trace); } });
+    const sent: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string | URL, init?: RequestInit) => { sent.push(String(init?.body)); return new Response(streamOf(openaiSse([{ model: 'm-1', choices: [{ delta: { content: 'hi' }, finish_reason: 'stop' }] }]))); }));
+    const turn = { system: '', messages: [{ role: 'user' as const, content: 'q' }], tools: [] };
+
+    expect((await chat(turn)).ok).toBe(false);
+    expect(traces.at(-1)).toMatchObject({ ok: false, failure: { kind: 'request', reason: 'no-connection' }, attempts: [] });
+    expect(traces.at(-1)).not.toHaveProperty('provider');
+
+    const { data: { id } } = await ask(handle, { type: 'd:ai-save-connection', kind: 'openai-compatible', label: '', baseUrl: 'https://api.example.test/v1', model: 'm-1', apiKeyMode: 'set', apiKey: 'sk-secret-1234', makeActive: true });
+    await chat({ ...turn, connectionId: id, connectionRevision: 99 });
+    expect(traces.at(-1)).toMatchObject({ connectionId: id, provider: 'custom', failure: { reason: 'connection-changed' }, attempts: [] });
+    await chat(turn, { signal: AbortSignal.abort() });
+    expect(traces.at(-1)).toMatchObject({ failure: { kind: 'stopped' } });
+
+    // a page's message: its id on the trace, not in the request
+    expect((await ask(handle, { type: 'd:ai-chat', traceId: 'page-7', ...turn })).ok).toBe(true);
+    expect(traces.at(-1)).toMatchObject({ ok: true, traceId: 'page-7', connectionId: id, attempts: [{ status: 200 }] });
+    expect(traces.at(-1)!.setupMs).toBeTypeOf('number');
+    expect(sent.join()).not.toContain('page-7');
+    expect((await ask(handle, { type: 'd:ai-complete', system: '', prompt: 'q' })).ok).toBe(true);
+    expect(traces.length).toBe(5);
+    expect(JSON.stringify(traces)).not.toMatch(/sk-secret|example\.test/);
+
+    // a completion that ends before its turn is told of too: the on-device model, storage that cannot be read
+    expect((await ask(handle, { type: 'd:ai-save-connection', kind: 'chrome-builtin', label: '', baseUrl: '', model: '', apiKeyMode: 'clear', makeActive: true })).ok).toBe(true);
+    expect((await ask(handle, { type: 'd:ai-complete', system: '', prompt: 'q' })).ok).toBe(false);
+    expect(traces.at(-1)).toMatchObject({ kind: 'chrome-builtin', failure: { kind: 'request', reason: 'unsupported' } });
+    useAiPlatform({ ...host.platform, local: { get: async () => { throw new Error('the disk said no'); }, set: async () => {} } });
+    expect(await ask(handle, { type: 'd:ai-complete', system: '', prompt: 'q' })).toEqual({ ok: false, error: 'the disk said no' });
+    expect(traces.at(-1)).toMatchObject({ ok: false, failure: { kind: 'request' }, attempts: [] });
+    expect(traces.length).toBe(7);
+    // and one whose answer came but could not be handed over is the failure its caller saw
+    let reads = 0;
+    useAiPlatform({ ...host.platform, local: { ...host.platform.local, get: async (k) => { if (k === 'aiConnectDebug' && ++reads > 1) throw new Error('the disk said no'); return host.platform.local.get(k); } } });
+    await ask(handle, { type: 'd:ai-set-active', id });
+    expect(await ask(handle, { type: 'd:ai-complete', system: '', prompt: 'q' })).toEqual({ ok: false, error: 'the disk said no' });
+    expect(traces.at(-1)).toMatchObject({ ok: false, failure: { kind: 'request' }, attempts: [{ status: 200 }] });
+    expect(traces.length).toBe(8);
+  });
+
+  it('the time before the turn covers the token refresh', async () => {
+    vi.stubGlobal('chrome', undefined);
+    const host = await memoryPlatform();
+    const slow = { ...host.platform, secrets: { ...host.platform.secrets, decryptBlob: async (blob: EncBlob | null | undefined) => { await new Promise((r) => setTimeout(r, 30)); return host.platform.secrets.decryptBlob(blob); } } };
+    useAiPlatform(slow);
+    let trace: AITrace | undefined;
+    const handle = createAiMessageHandler({ prefix: 'd', openConsentTab: false, onTrace: (t) => { trace = t; } });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(streamOf(openaiSse([{ choices: [{ delta: { content: 'hi' }, finish_reason: 'stop' }] }])))));
+    await ask(handle, { type: 'd:ai-save-connection', kind: 'openai-compatible', label: '', baseUrl: 'https://api.example.test/v1', model: 'm-1', apiKeyMode: 'set', apiKey: 'sk-1', makeActive: true });
+    await chat({ system: '', messages: [{ role: 'user', content: 'q' }], tools: [] });
+    expect(trace!.setupMs).toBeGreaterThanOrEqual(27);
+    expect(trace!.attempts[0]!.startedMs).toBeGreaterThanOrEqual(trace!.setupMs!);
   });
 });

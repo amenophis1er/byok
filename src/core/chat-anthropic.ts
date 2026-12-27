@@ -21,6 +21,7 @@ import type { SseEvent } from './sse.js';
 import type { ChatEventSink } from './events.js';
 import { anthropicState, tagged } from './provider-state.js';
 import { endedEarly, streamFailure } from './failure.js';
+import { Refused, type Seen } from './trace.js';
 import { approximateLocation, functionTools, webSearchTool } from './tools.js';
 
 type Block = Record<string, unknown> & { type: string };
@@ -142,7 +143,7 @@ export function anthropicBody(req: AIChatRequest, model: string, system: Array<{
   const tools: Array<Record<string, unknown>> = functionTools(req).map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.inputSchema }));
   const search = webSearchTool(req);
   if (search) {
-    if (tools.some((tool) => tool['name'] === 'web_search')) throw new Error("A function tool named web_search collides with the provider's web search tool: rename it.");
+    if (tools.some((tool) => tool['name'] === 'web_search')) throw new Refused("A function tool named web_search collides with the provider's web search tool: rename it.", 'unsupported');
     const location = approximateLocation(search);
     tools.push({
       type: 'web_search_20250305', name: 'web_search',
@@ -213,7 +214,7 @@ function searchesOf(blocks: Block[]): AIChatResult['webSearch'] {
 }
 
 /** Rebuild the response from its SSE events. Anything short of a clean `message_stop` is a failure. */
-export async function anthropicResult(events: AsyncIterable<SseEvent>, onEvent?: ChatEventSink): Promise<AIChatResult> {
+export async function anthropicResult(events: AsyncIterable<SseEvent>, onEvent?: ChatEventSink, seen?: Seen): Promise<AIChatResult> {
   const blocks: Block[] = [];
   const partialJson = new Map<number, string>();
   const ended = new Set<number>();
@@ -224,6 +225,8 @@ export async function anthropicResult(events: AsyncIterable<SseEvent>, onEvent?:
   // The counts are cumulative and may grow after message_start (a server tool's results, a paused turn): the latest value of each wins.
   // Anthropic's input_tokens leaves the cached tokens out; the whole prompt is the three together, as the other providers count it.
   let input: number | undefined;
+  // What the provider itself said, for the trace: a count it never gave stays unknown there, where the result has 0.
+  const said: Partial<typeof usage> = {};
   const readUsage = (u: Record<string, any> | undefined) => {
     if (!u || typeof u !== 'object') return;
     if (typeof u['input_tokens'] === 'number') input = u['input_tokens'];
@@ -233,6 +236,13 @@ export async function anthropicResult(events: AsyncIterable<SseEvent>, onEvent?:
     if (typeof u['output_tokens'] === 'number') usage.outputTokens = u['output_tokens'];
     if (typeof u['output_tokens_details']?.['thinking_tokens'] === 'number') usage.reasoningTokens = u['output_tokens_details']['thinking_tokens'];
     if (typeof u['server_tool_use']?.['web_search_requests'] === 'number') usage.webSearchRequests = u['server_tool_use']['web_search_requests'];
+    if (!seen) return;
+    if (typeof u['cache_read_input_tokens'] === 'number') said.cacheReadTokens = usage.cacheReadTokens;
+    if (typeof u['cache_creation_input_tokens'] === 'number') said.cacheWriteTokens = usage.cacheWriteTokens;
+    if (typeof u['output_tokens'] === 'number') said.outputTokens = usage.outputTokens;
+    if (input === undefined || said.outputTokens === undefined) return;
+    const { cacheReadTokens: _read, cacheWriteTokens: _write, ...counts } = usage;
+    seen.usage = { ...counts, ...said };
   };
 
   for await (const { event, data } of events) {
@@ -242,6 +252,7 @@ export async function anthropicResult(events: AsyncIterable<SseEvent>, onEvent?:
     switch (payload['type']) {
       case 'message_start': {
         if (typeof payload['message']?.['model'] === 'string') model = payload['message']['model'];
+        if (seen && model) seen.model = model;
         readUsage(payload['message']?.['usage']);
         break;
       }
@@ -251,6 +262,8 @@ export async function anthropicResult(events: AsyncIterable<SseEvent>, onEvent?:
           partialJson.set(payload['index'], '');
           onEvent?.({ type: 'tool_call_start', id: String(block['id']), name: String(block['name']) });
         }
+        // Read here, with no event of their own: the provider's search, and reasoning the block opens with.
+        if (block.type === 'server_tool_use' || (block.type === 'thinking' && block['thinking'])) seen?.output?.();
         // A server tool's input streams the same way, but it is the provider's call, not the caller's.
         if (block.type === 'server_tool_use') partialJson.set(payload['index'], '');
         if (block.type === 'text' && typeof block['text'] === 'string' && block['text']) onEvent?.({ type: 'text', delta: block['text'] });

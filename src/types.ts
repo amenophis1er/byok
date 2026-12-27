@@ -554,9 +554,100 @@ export interface AIChatResult {
   };
 }
 
+/** Why the library itself refused a request, or gave up on a response. */
+export type AITraceReason =
+  | 'no-model' | 'no-key'
+  /** The worker's: no connection chosen, or the pinned one is gone; and the pinned one was edited since. */
+  | 'no-connection' | 'connection-changed'
+  /** Something the server, or this library, cannot do: a web search on Chat Completions, tools on the on-device model. */
+  | 'unsupported'
+  /** The server answered without a body. */
+  | 'no-body'
+  | 'unserialisable';
+
+/** One request the library made for a call. Redirects, and retries inside a host's own `fetch`, do not show. */
+export interface AITraceAttempt {
+  protocol: Protocol;
+  /** When it went out, ms from the start of the call. */
+  startedMs: number;
+  /** When the response's headers came, ms from the start of the call; absent when none did. */
+  headersMs?: number;
+  /** The body's size, bytes. */
+  requestBytes: number;
+  status?: number;
+  /** The provider's id for the request, for its support; on a success too. */
+  requestId?: string;
+  /** Why another request followed: the model is on another protocol, the reasoning (its level, or an earlier turn's) was refused, so were an earlier turn's thinking blocks or their signature, or an optional field. */
+  resent?: 'protocol' | 'reasoning' | 'thinking' | 'signature' | 'parameter';
+  /** The request's fields removed or changed for the next one: names of the provider's own fields, never a value; `messages.thinking` is the thinking blocks of earlier turns, `thinking` the setting. */
+  changed?: string[];
+}
+
+/**
+ * One `chat()` call as a record to log, store or chart (`onTrace`). Times are
+ * ms; a field that is absent is unknown, never zero. No prompt, answer,
+ * reasoning, tool name or data, header, key, account id, URL path or
+ * provider's sentence is in it. Strings that came from outside (models, ids,
+ * codes) are there only when short and shaped as such, which is a filter and
+ * not a proof: a model's name or an id can still say whose it is.
+ */
+export interface AITrace {
+  /** The version of this format. */
+  v: 1;
+  /** A new random id for each call. */
+  id: string;
+  /** The host's own id (`traceId`), to tie together the calls of a retry or a conversation: 1 to 64 letters, digits, `_`, `.`, `:` or `-`, else left out. */
+  traceId?: string;
+  /** When the call started, epoch ms. */
+  startedAt: number;
+  durationMs: number;
+  /** The worker's part before the turn: loading the connection, refreshing its token. Absent from the core's `chat()`. */
+  setupMs?: number;
+  /** Until the first text, reasoning or tool call was read, the provider's own search included, whether or not there was an `onEvent`. What the turn does not give you as one of these, such as media, is not counted. */
+  firstOutputMs?: number;
+  /** Until the last event of the answer arrived, a server's keep-alives left out: a stream that stalled is told from one that was slow. */
+  lastDataMs?: number;
+  /** The connection's id, as saved or as you gave it: a pseudonym, the same for as long as the connection is kept. */
+  connectionId?: string;
+  kind?: ProviderKind;
+  /** A preset's id (`openai`, `groq`), `anthropic`, `chatgpt`, `opencode`, `chrome-builtin`, or `custom`. */
+  provider?: string;
+  /** The server's host name, for a known provider only: a custom server's can be a private one. */
+  host?: string;
+  /** The protocol that answered, or the last one tried. */
+  protocol?: Protocol;
+  requestedModel?: string;
+  /** The model that answered, as the provider named it. */
+  model?: string;
+  /** As asked for; what was sent may be the nearest the model takes. */
+  reasoning?: AIReasoning;
+  /** As asked for. */
+  maxTokens?: number;
+  ok: boolean;
+  stopReason?: AIStopReason;
+  /** How many tool calls the result handed over. */
+  toolCallCount?: number;
+  usage?: AIChatResult['usage'];
+  /** The turn failed after these counts came: what was known by then, not the bill. */
+  usagePartial?: true;
+  /** Every request made, in order; none when the call ended before one. */
+  attempts: AITraceAttempt[];
+  /** `AIFailure` without its sentences (`providerMessage`, `cause`), which can quote the request; the request id is on the attempt. */
+  failure?: Pick<AIFailure, 'kind' | 'status' | 'providerCode' | 'providerType' | 'code' | 'timeout' | 'endedEarly' | 'streamed'> & { reason?: AITraceReason };
+  retryable?: boolean;
+  retryAfterMs?: number;
+  resetAt?: number;
+  quota?: 'minute' | 'day' | 'plan';
+}
+
+/** Takes the record of each call. Not waited for; what it throws, or rejects with, is ignored. */
+export type AITraceSink = (trace: AITrace) => void | Promise<void>;
+
 /** `${prefix}:ai-chat` — the same request as `chat()`, for hosts whose caller is a page. */
 export interface AIChatMessageRequest extends AIChatRequest {
   type: string;
+  /** Goes on the call's trace, when the worker has an `onTrace`; never to the provider. */
+  traceId?: string;
 }
 
 export interface AIResult<T> {
