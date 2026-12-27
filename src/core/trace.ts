@@ -32,7 +32,12 @@ const matching = (value: unknown, shape: RegExp): string | undefined => (typeof 
 const shaped = (value: unknown, shape: RegExp): string | undefined => (typeof value === 'string' && SECRET.test(value) ? undefined : matching(value, shape));
 /** An event that only keeps the line open, by its name or, sent without one, by its type. */
 const KEEP_ALIVE = /^(?:ping|keepalive)$/;
-const KEEP_ALIVE_DATA = /^\s*\{\s*"type"\s*:\s*"(?:ping|keepalive)"/;
+function keepsAlive({ event, data }: SseEvent): boolean {
+  if (KEEP_ALIVE.test(event)) return true;
+  // Only what could be one is parsed here: a keep-alive is short, and an answer's events are parsed by their reader.
+  if (data.length > 512 || !/"(?:ping|keepalive)"/.test(data)) return false;
+  try { return KEEP_ALIVE.test(String((JSON.parse(data) as { type?: unknown } | null)?.type)); } catch { return false; }
+}
 const CODE = /^[A-Za-z0-9_.:-]{1,80}$/;
 const count = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 
@@ -77,6 +82,7 @@ export class Recorder {
   private readonly start = now();
   private readonly attempts: AITraceAttempt[] = [];
   private conn?: Connection;
+  private next?: Pick<AITraceAttempt, 'resent' | 'changed'>;
   private setupMs?: number;
   private firstOutputMs?: number;
   private lastDataMs?: number;
@@ -94,7 +100,7 @@ export class Recorder {
   /** The stream's events, noting when each came; not the ones a server sends to keep the line open. */
   async *watch(events: AsyncIterable<SseEvent>): AsyncGenerator<SseEvent> {
     for await (const event of events) {
-      if (!KEEP_ALIVE.test(event.event) && !KEEP_ALIVE_DATA.test(event.data)) this.lastDataMs = this.elapsed();
+      if (!keepsAlive(event)) this.lastDataMs = this.elapsed();
       yield event;
     }
   }
@@ -102,6 +108,9 @@ export class Recorder {
   /** A request goes out; the function returned takes its response's headers. */
   request(json: string): (res: Response) => void {
     const attempt: AITraceAttempt = { protocol: this.protocol!, startedMs: this.elapsed(), requestBytes: utf8Length(json) };
+    const last = this.attempts.at(-1);
+    if (last) Object.assign(last, this.next);
+    this.next = undefined;
     this.attempts.push(attempt);
     return (res) => {
       attempt.headersMs = this.elapsed();
@@ -114,10 +123,9 @@ export class Recorder {
     };
   }
 
-  /** Another request follows the last one: why, and the fields it changes. */
+  /** Another request is to follow the last one: why, and the fields it changes. Noted on the last once the other goes out, which a stop or a signer's fault can prevent. */
   resent(why: NonNullable<AITraceAttempt['resent']>, ...changed: string[]): void {
-    const last = this.attempts.at(-1);
-    if (last) Object.assign(last, { resent: why }, changed.length ? { changed } : {});
+    this.next = { resent: why, ...(changed.length ? { changed } : {}) };
   }
 
   /** The record, to the host's sink. Neither what the sink does nor a fault in here reaches the caller. */

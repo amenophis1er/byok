@@ -161,6 +161,17 @@ describe('every request the turn made', () => {
     expect(trace.attempts.map((a) => [a.status, a.resent, a.changed])).toEqual([[400, 'signature', ['thinking']], [400, 'thinking', ['thinking']], [200, undefined, undefined]]);
   });
 
+  it('a second request that never goes out is not told of', async () => {
+    const traces: AITrace[] = [];
+    let signed = 0;
+    const sign = async () => { if (++signed > 1) throw new Error('no key here'); return { Authorization: 'x' } as Record<string, string>; };
+    const fetch = vi.fn(async () => refused(400, { message: 'Unknown parameter: stream_options' })());
+    await chat(GROQ, sign, req, { fetch, onTrace: (t) => { traces.push(t); } });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(traces[0]!.attempts).toMatchObject([{ status: 400 }]);
+    expect(traces[0]!.attempts[0]).not.toHaveProperty('resent');
+  });
+
   it('counts the body in bytes', async () => {
     let sent = '';
     const traces: AITrace[] = [];
@@ -266,9 +277,21 @@ describe('the first output is when it was read', () => {
   });
 
   it('a ping sent without its event name is not data either', async () => {
-    const ping = 'data: {"type": "ping"}\n\n';
-    const { trace } = await traced(CLAUDE, [() => new Response(paused(anthropicSse(messages.slice(0, 3)), ping, ping))]);
+    const pings = ['data: {"type": "ping"}\n\n', 'data: {"timestamp":123,"type":"ping"}\n\n'];
+    const { trace } = await traced(CLAUDE, [() => new Response(paused(anthropicSse(messages.slice(0, 3)), ...pings))]);
     expect(trace.durationMs - trace.lastDataMs!).toBeGreaterThanOrEqual(70);
+    // an answer that says the word is still data
+    const said = { choices: [{ delta: { content: '"ping"' } }] };
+    const { trace: other } = await traced(GROQ, [() => new Response(paused(openaiSse([completions[0]!], false), openaiSse([said], false)))]);
+    expect(other.lastDataMs).toBeGreaterThanOrEqual(35);
+  });
+
+  it('OpenRouter\'s reasoning details count', async () => {
+    const thinking = { choices: [{ delta: { reasoning_details: [{ type: 'reasoning.text', text: SAID, index: 0 }] } }] };
+    const { trace } = await traced(conn('https://openrouter.ai/api/v1'), [sse(openaiSse([thinking], false))]);
+    expect(trace.firstOutputMs).toBeTypeOf('number');
+    const sealed = { choices: [{ delta: { reasoning_details: [null, { type: 'reasoning.encrypted', data: SAID }] } }] };
+    expect((await traced(conn('https://openrouter.ai/api/v1'), [sse(openaiSse([sealed], false))])).trace).not.toHaveProperty('firstOutputMs');
   });
 });
 
