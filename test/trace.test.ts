@@ -298,10 +298,21 @@ describe('the first output is when it was read', () => {
     expect(await first(openai!, item('done', { type: 'web_search_call' }))).toBeTypeOf('number');
     expect(await first(openai!, item('done', { type: 'message', content: [{ type: 'output_text', text: ANSWER }] }))).toBeTypeOf('number');
     expect(await first(openai!, item('done', { type: 'reasoning', summary: [{ type: 'summary_text', text: SAID }] }))).toBeTypeOf('number');
-    expect(await first(openai!, item('added', { type: 'reasoning', summary: [] }))).toBeUndefined();
-    expect(await first(openai!, item('done', { type: 'reasoning', summary: [] }))).toBeUndefined();
+    for (const when of ['added', 'done']) {
+      for (const text of [ANSWER, '']) {
+        expect.soft(typeof await first(openai!, item(when, { type: 'message', content: [{ type: 'output_text', text }] })), `${when} message "${text}"`).toBe(text ? 'number' : 'undefined');
+        expect.soft(typeof await first(openai!, item(when, { type: 'reasoning', summary: [{ type: 'summary_text', text }] })), `${when} reasoning "${text}"`).toBe(text ? 'number' : 'undefined');
+      }
+      expect(await first(openai!, item(when, { type: 'reasoning', summary: [] }))).toBeUndefined();
+    }
     expect(await first(googleNew!, openaiSse([{ event_type: 'step.start', index: 0, step: { type: 'google_search_call', id: 'g1', arguments: {} } }], false))).toBeTypeOf('number');
     expect(await first(google!, openaiSse([{ candidates: [{ groundingMetadata: { webSearchQueries: [SAID] } }] }], false))).toBeTypeOf('number');
+  });
+
+  it('an answer with nothing in it has none', async () => {
+    const { trace } = await traced(GROQ, [sse(openaiSse([{ choices: [{ delta: { content: '' }, finish_reason: 'stop' }] }, completions[3]!]))]);
+    expect(trace).toMatchObject({ ok: true, usage: { inputTokens: 10 } });
+    expect(trace).not.toHaveProperty('firstOutputMs');
   });
 
   it('OpenRouter\'s reasoning details count', async () => {

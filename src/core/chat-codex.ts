@@ -230,6 +230,12 @@ function comeBack(body: string, providerText: boolean): RateLimit {
 /** A failure event's body in words, the ChatGPT way: without the provider's text. */
 export const codexFailure = (body: string): string => codexHttpError(0, body).replace(' (HTTP 0)', '');
 
+/** Whether an item is output already: a call, the provider's own search included, or a message or reasoning with words in it. */
+function holdsOutput(item: Record<string, any> | null | undefined): boolean {
+  if (/_call$/.test(String(item?.['type']))) return true;
+  return [item?.['content'], item?.['summary']].some((parts) => Array.isArray(parts) && parts.some((part) => part?.text || part?.refusal));
+}
+
 /** A response's token counts, when it gives both. `input_tokens` counts the whole prompt, cached included; the cached part is in its details. */
 function usageOf(u: Record<string, any> | null | undefined): AIChatResult['usage'] {
   if (typeof u?.['input_tokens'] !== 'number' || typeof u['output_tokens'] !== 'number') return undefined;
@@ -287,7 +293,7 @@ export async function codexResult(events: AsyncIterable<SseEvent>, failure: (bod
     }
     switch (event['type']) {
       case 'response.output_item.added':
-        if (/_call$/.test(String(event['item']?.type))) seen?.output?.(); // the provider's own search too
+        if (holdsOutput(event['item'])) seen?.output?.();
         if (event['item']?.type === 'function_call') {
           const entry = call(event['item']);
           if (entry.name) announce(entry); // else once the name arrives, on `done`, or with the first arguments
@@ -322,8 +328,7 @@ export async function codexResult(events: AsyncIterable<SseEvent>, failure: (bod
       case 'response.output_item.done': {
         const item = event['item'] ?? {};
         if (item && typeof item === 'object' && typeof item.type === 'string') items.push(item as Record<string, unknown>);
-        // An item sent whole, with no piece of it before.
-        if (/_call$/.test(String(item.type)) || (item.type === 'message' && item.content?.length) || (item.type === 'reasoning' && item.summary?.length)) seen?.output?.();
+        if (holdsOutput(item)) seen?.output?.(); // sent whole, with no piece of it before
         if (item.type === 'web_search_call') {
           // One billed call; its action names the queries (`queries`, or the older `query`). The sources read come as the message's citations.
           searchCalls += 1;
