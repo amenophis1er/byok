@@ -9,6 +9,7 @@ export interface AiHandlerOptions {
     codexOriginator?: string;
     cryptoDbName?: string;
     debugFlagKey?: string;
+    onTrace?: AITraceSink;
     opencodeClientId?: string;
     openConsentTab?: boolean;
     prefix?: string;
@@ -39,7 +40,8 @@ export interface AiPlatform {
 
 // @public
 export function chat(req: AIChatRequest, options?: {
-    signal?: AbortSignal;
+    signal?: AbortSignal; /** Your own id for the call's trace (`AITrace.traceId`). */
+    traceId?: string;
 }): Promise<AIChatResult>;
 
 // @public

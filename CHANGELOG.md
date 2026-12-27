@@ -3,6 +3,17 @@
 All notable changes to this package. It follows [semantic versioning](https://semver.org);
 while on 0.x, a breaking change bumps the minor version.
 
+## Unreleased
+
+- **`onTrace`: one record of each `chat()` call, for a log or a chart.** Times (whole, first output, last data), tokens,
+  the model and provider, every request made with the provider's request id and why another followed, and the kind of
+  failure. No prompt, answer, tool name, key or custom server's address is in it, so unlike `debug` it can stay on in
+  production. An option of `chat()` and of the worker's handlers, whose record covers a missing connection and a failed
+  token refresh too. It changes nothing about a turn, and byok sends it nowhere.
+- `traceId`, an option of `chat()` and a field of the `ai-chat` message: your own id on the record, never sent to the
+  provider.
+- A turn that fails after its tokens were counted reports them there, as `usagePartial`.
+
 ## 0.1.21
 
 - **OpenRouter models keep their reasoning between turns.** OpenRouter returns it as `reasoning_details` and asks for it

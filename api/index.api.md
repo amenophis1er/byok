@@ -67,6 +67,7 @@ export type AIChatgptPoll = {
 
 // @public
 export interface AIChatMessageRequest extends AIChatRequest {
+    traceId?: string;
     // (undocumented)
     type: string;
 }
@@ -150,7 +151,9 @@ export interface AiClient {
     }): Promise<AIResult<{
         id: string;
     }>>;
-    chat(input: AIChatRequest): Promise<AIChatResult>;
+    chat(input: AIChatRequest & {
+        traceId?: string;
+    }): Promise<AIChatResult>;
     // (undocumented)
     chatgptLoginPoll(label: string): Promise<AIResult<AIChatgptPoll>>;
     // (undocumented)
@@ -434,6 +437,76 @@ export interface AIToolSpec {
     // (undocumented)
     name: string;
 }
+
+// @public
+export interface AITrace {
+    attempts: AITraceAttempt[];
+    connectionId?: string;
+    // (undocumented)
+    durationMs: number;
+    failure?: Pick<AIFailure, 'kind' | 'status' | 'providerCode' | 'providerType' | 'code' | 'timeout' | 'endedEarly' | 'streamed'> & {
+        reason?: AITraceReason;
+    };
+    firstOutputMs?: number;
+    host?: string;
+    id: string;
+    // (undocumented)
+    kind?: ProviderKind;
+    lastDataMs?: number;
+    maxTokens?: number;
+    model?: string;
+    // (undocumented)
+    ok: boolean;
+    protocol?: Protocol;
+    provider?: string;
+    // (undocumented)
+    quota?: 'minute' | 'day' | 'plan';
+    reasoning?: AIReasoning;
+    // (undocumented)
+    requestedModel?: string;
+    // (undocumented)
+    resetAt?: number;
+    // (undocumented)
+    retryable?: boolean;
+    // (undocumented)
+    retryAfterMs?: number;
+    setupMs?: number;
+    startedAt: number;
+    // (undocumented)
+    stopReason?: AIStopReason;
+    toolCallCount?: number;
+    traceId?: string;
+    // (undocumented)
+    usage?: AIChatResult['usage'];
+    usagePartial?: true;
+    v: 1;
+}
+
+// @public
+export interface AITraceAttempt {
+    changed?: string[];
+    headersMs?: number;
+    // (undocumented)
+    protocol: Protocol;
+    requestBytes: number;
+    requestId?: string;
+    resent?: 'protocol' | 'reasoning' | 'thinking' | 'signature' | 'parameter';
+    startedMs: number;
+    // (undocumented)
+    status?: number;
+}
+
+// @public
+export type AITraceReason = 'no-model' | 'no-key'
+/** The worker's: no connection chosen, or the pinned one is gone; and the pinned one was edited since. */
+| 'no-connection' | 'connection-changed'
+/** Something the server, or this library, cannot do: a web search on Chat Completions, tools on the on-device model. */
+| 'unsupported'
+/** The server answered without a body. */
+| 'no-body' | 'unserialisable';
+
+// @public
+export type AITraceSink = (trace: AITrace) => void | Promise<void>;
 
 // @public
 export interface AIWebSearch {

@@ -39,7 +39,7 @@ export interface AiClient {
   /** One text completion through the active connection. */
   complete(input: { system: string; prompt: string; maxTokens?: number }): Promise<AIResult<string>>;
   /** One model turn with tools. Inside the worker, call `chat()` from `/background` directly instead. */
-  chat(input: AIChatRequest): Promise<AIChatResult>;
+  chat(input: AIChatRequest & { /** Your own id for the call's trace (`AITrace.traceId`); never sent to the provider. */ traceId?: string }): Promise<AIChatResult>;
   anthropicLoginStart(): Promise<AIResult<AIAnthropicLoginStart>>;
   anthropicLoginComplete(input: { pasted: string; label: string }): Promise<AIResult<{ id: string }>>;
   anthropicPasteToken(input: { token: string; label: string }): Promise<AIResult<{ id: string }>>;

@@ -569,6 +569,87 @@ is an Ed25519 `CryptoKeyPair` kept under an id (an Ollama device key). The
 header rewrites of `dnr-rules.json` are a browser's need; a host with its
 own `fetch` sends what it sends.
 
+## Tracing calls
+
+`onTrace` gets one record of each call when it ends, however it ends. Nothing is
+sent anywhere: where it goes is up to you.
+
+```ts
+await chat(conn, key, request, {
+  traceId: conversationId,                 // yours, optional; never sent to the provider
+  onTrace: (trace) => logger.info(trace),
+});
+
+// in the worker: every chat turn and completion, a failed token refresh included
+registerAiHandlers({ prefix: 'myext', onTrace: (trace) => keep(trace) });
+```
+
+```jsonc
+{
+  "v": 1, "id": "9f2c…", "traceId": "conv-42", "startedAt": 1798329600000,
+  "durationMs": 2140, "firstOutputMs": 610, "lastDataMs": 2138,
+  "connectionId": "…", "kind": "openai-compatible", "provider": "groq", "host": "api.groq.com",
+  "protocol": "chat-completions", "requestedModel": "openai/gpt-oss-120b", "model": "openai/gpt-oss-120b",
+  "ok": true, "stopReason": "end", "toolCallCount": 0,
+  "usage": { "inputTokens": 812, "outputTokens": 96 },
+  "attempts": [
+    { "protocol": "chat-completions", "startedMs": 1, "headersMs": 180, "requestBytes": 3120, "status": 400, "requestId": "req_…", "resent": "parameter", "changed": ["parallel_tool_calls"] },
+    { "protocol": "chat-completions", "startedMs": 182, "headersMs": 420, "requestBytes": 3088, "status": 200, "requestId": "req_…" }
+  ]
+}
+```
+
+- **`attempts` is every request byok made**, with the provider's request id and
+  why another one followed: the model is on another protocol, a field was
+  refused. `withRetry` makes several calls, each with its own record: give them
+  one `traceId`.
+- **Absent means unknown, never zero.** A failed turn keeps the counts that had
+  come, marked `usagePartial`; most providers only give theirs at the end.
+- **It can stay on in production**, unlike `debug`. No prompt, answer,
+  reasoning, tool name or data, header, key, account id, URL path or provider's
+  sentence is in it. A server that is not a known provider is `custom`, with no
+  address. Models, ids and codes that came from outside are kept only when
+  shaped like one, which is a filter and not a proof: a model's name can still
+  say whose it is, and `connectionId` is the same for as long as the connection
+  is kept.
+- **It never changes a turn.** `onTrace` is not waited for, and what it throws or
+  rejects with is ignored. Listing models and signing in are not traced.
+
+As an OpenTelemetry span, with the names of its semantic conventions 1.40.0
+(still in development there, so pin yours):
+
+```ts
+import { trace as otel, SpanKind, SpanStatusCode } from '@opentelemetry/api';
+import type { AITrace } from '@amenophis1er/byok/types';
+
+const PROVIDERS: Record<string, string> = { gemini: 'gcp.gemini', xai: 'x_ai' };
+
+export function toSpan(t: AITrace): void {
+  const span = otel.getTracer('byok').startSpan(`chat ${t.requestedModel ?? ''}`.trim(), {
+    kind: SpanKind.CLIENT,
+    startTime: t.startedAt,
+    attributes: {
+      'gen_ai.operation.name': 'chat',
+      'gen_ai.provider.name': PROVIDERS[t.provider ?? ''] ?? t.provider ?? 'unknown',
+      'gen_ai.request.model': t.requestedModel,
+      'gen_ai.request.max_tokens': t.maxTokens,
+      'gen_ai.response.model': t.model,
+      'gen_ai.usage.input_tokens': t.usage?.inputTokens,
+      'gen_ai.usage.output_tokens': t.usage?.outputTokens,
+      'gen_ai.usage.cache_read.input_tokens': t.usage?.cacheReadTokens,
+      'gen_ai.usage.cache_creation.input_tokens': t.usage?.cacheWriteTokens,
+      'server.address': t.host,
+      'error.type': t.failure && String(t.failure.status ?? t.failure.kind),
+      'byok.first_output_ms': t.firstOutputMs,
+      'byok.attempts': t.attempts.length,
+      'byok.stop_reason': t.stopReason,
+    },
+  });
+  if (!t.ok) span.setStatus({ code: SpanStatusCode.ERROR });
+  span.end(t.startedAt + t.durationMs);
+}
+```
+
 ## What the host extension must declare
 
 **Permissions** — `storage`, `declarativeNetRequest` (subscription auth
@@ -705,7 +786,8 @@ curl -s -o /dev/null -w "%{http_code}\n" -H "Origin: chrome-extension://x" local
   blocks opening a completion are stripped from it and reported as reasoning
   (local models emit them despite instructions); one quoted mid-answer is text.
 - Debug logging: `chrome.storage.local.set({ <debugFlagKey>: true })` in the
-  SW console logs full request/response bodies (never keys).
+  SW console logs full request/response bodies (never keys). For a record that
+  can stay on, see [Tracing calls](#tracing-calls).
 
 ## Migrating an extension that already stored connections
 

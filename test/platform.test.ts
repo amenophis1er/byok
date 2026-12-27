@@ -4,6 +4,7 @@ import { webcrypto } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openaiSse, streamOf } from './helpers.js';
 import { chat, createAiMessageHandler, useAiPlatform, type AiPlatform, type EncBlob } from '../src/background/index.js';
+import type { AITrace } from '../src/types.js';
 
 /** A host's own: maps for storage, a key of its own for the secrets (as a daemon would keep one in the system's keychain). */
 async function memoryPlatform() {
@@ -179,5 +180,35 @@ describe('a host of its own (useAiPlatform)', () => {
     const opening = createAiMessageHandler({ prefix: 'd' });
     const again = await ask(opening, { type: 'd:ai-anthropic-login-start' });
     expect(host.opened).toEqual([again.data.authorizeUrl]);
+  });
+
+  it('the worker traces its calls, those that end before a request included, once each', async () => {
+    vi.stubGlobal('chrome', undefined);
+    const host = await memoryPlatform();
+    useAiPlatform(host.platform);
+    const traces: AITrace[] = [];
+    const handle = createAiMessageHandler({ prefix: 'd', openConsentTab: false, onTrace: (trace) => { traces.push(trace); } });
+    const sent: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string | URL, init?: RequestInit) => { sent.push(String(init?.body)); return new Response(streamOf(openaiSse([{ model: 'm-1', choices: [{ delta: { content: 'hi' }, finish_reason: 'stop' }] }]))); }));
+    const turn = { system: '', messages: [{ role: 'user' as const, content: 'q' }], tools: [] };
+
+    expect((await chat(turn)).ok).toBe(false);
+    expect(traces.at(-1)).toMatchObject({ ok: false, failure: { kind: 'request', reason: 'no-connection' }, attempts: [] });
+    expect(traces.at(-1)).not.toHaveProperty('provider');
+
+    const { data: { id } } = await ask(handle, { type: 'd:ai-save-connection', kind: 'openai-compatible', label: '', baseUrl: 'https://api.example.test/v1', model: 'm-1', apiKeyMode: 'set', apiKey: 'sk-secret-1234', makeActive: true });
+    await chat({ ...turn, connectionId: id, connectionRevision: 99 });
+    expect(traces.at(-1)).toMatchObject({ connectionId: id, provider: 'custom', failure: { reason: 'connection-changed' }, attempts: [] });
+    await chat(turn, { signal: AbortSignal.abort() });
+    expect(traces.at(-1)).toMatchObject({ failure: { kind: 'stopped' } });
+
+    // a page's message: its id on the trace, not in the request
+    expect((await ask(handle, { type: 'd:ai-chat', traceId: 'page-7', ...turn })).ok).toBe(true);
+    expect(traces.at(-1)).toMatchObject({ ok: true, traceId: 'page-7', connectionId: id, attempts: [{ status: 200 }] });
+    expect(traces.at(-1)!.setupMs).toBeTypeOf('number');
+    expect(sent.join()).not.toContain('page-7');
+    expect((await ask(handle, { type: 'd:ai-complete', system: '', prompt: 'q' })).ok).toBe(true);
+    expect(traces.length).toBe(5);
+    expect(JSON.stringify(traces)).not.toMatch(/sk-secret|example\.test/);
   });
 });

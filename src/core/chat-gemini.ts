@@ -30,6 +30,7 @@ import type { SseEvent } from './sse.js';
 import type { ChatEventSink } from './events.js';
 import { geminiState, tagged } from './provider-state.js';
 import { endedEarly, streamFailure } from './failure.js';
+import type { Seen } from './trace.js';
 import { functionTools, webSearchTool } from './tools.js';
 
 type Part = Record<string, unknown>;
@@ -166,7 +167,7 @@ const STOP: Record<string, AIStopReason> = {
 };
 
 /** Rebuild the turn from its SSE chunks. Anything short of a finishReason is a failure. */
-export async function geminiResult(events: AsyncIterable<SseEvent>, onEvent?: ChatEventSink): Promise<AIChatResult> {
+export async function geminiResult(events: AsyncIterable<SseEvent>, onEvent?: ChatEventSink, seen?: Seen): Promise<AIChatResult> {
   const parts: Part[] = [];
   let announced = 0;
   let finishReason: string | undefined;
@@ -180,7 +181,10 @@ export async function geminiResult(events: AsyncIterable<SseEvent>, onEvent?: Ch
     let chunk: Record<string, any>;
     try { chunk = JSON.parse(data) as Record<string, any>; } catch { return streamFailure('Malformed stream chunk.'); }
     if (chunk['error']) return streamFailure(String(chunk['error']['message'] ?? 'the stream reported an error'), chunk['error']['status']);
-    if (typeof chunk['modelVersion'] === 'string' && chunk['modelVersion']) model = chunk['modelVersion'];
+    if (typeof chunk['modelVersion'] === 'string' && chunk['modelVersion']) {
+      model = chunk['modelVersion'];
+      if (seen) seen.model = model;
+    }
     // A blocked prompt: no candidate ever comes, only the feedback that says why.
     const feedback = chunk['promptFeedback'];
     if (typeof feedback?.['blockReason'] === 'string' && feedback['blockReason']) {
@@ -194,6 +198,7 @@ export async function geminiResult(events: AsyncIterable<SseEvent>, onEvent?: Ch
         ...(typeof meta['cachedContentTokenCount'] === 'number' ? { cacheReadTokens: meta['cachedContentTokenCount'] } : {}),
         ...(typeof meta['thoughtsTokenCount'] === 'number' ? { reasoningTokens: meta['thoughtsTokenCount'] } : {}),
       };
+      if (seen) seen.usage = usage;
     }
     const candidate = chunk['candidates']?.[0];
     if (!candidate) continue;

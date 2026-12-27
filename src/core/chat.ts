@@ -8,7 +8,7 @@
  * (HTTP 400, or OpenAI's 404), and the next candidate is tried.
  */
 
-import type { AIChatRequest, AIChatResult, AIFailure, Protocol } from '../types.js';
+import type { AIChatRequest, AIChatResult, AIFailure, AITraceSink, Protocol } from '../types.js';
 import { anthropicBody, anthropicMessages, anthropicResult, claudeThinking } from './chat-anthropic.js';
 import { openaiBody, openaiResult, reasoningIsMandatory, refusesReasoningBack, rejectedField, type OptionalField } from './chat-openai.js';
 import { geminiBody, geminiResult } from './chat-gemini.js';
@@ -22,6 +22,7 @@ import { googleDayQuota, rateLimitOf } from './rate-limit.js';
 import { authorizerFor, protocolOf, tokenOf, type Connection } from './connection.js';
 import { anthropicState, withoutThinking, type ResponsesServer } from './provider-state.js';
 import { webSearchTool } from './tools.js';
+import { Recorder, Refused } from './trace.js';
 import type { ChatEventSink } from './events.js';
 
 /** A turn's request. The worker's `connectionId`/`connectionRevision` pin a stored connection; here the connection is given. */
@@ -43,8 +44,9 @@ class TransportError extends Error {
 }
 
 /** The caller's sink, with its exceptions told apart from the provider's, and `seen()` called once output has streamed to it — nothing streams to no sink. */
-function guarded(onEvent: ChatEventSink | undefined, seen: () => void): ChatEventSink {
+function guarded(onEvent: ChatEventSink | undefined, seen: () => void, trace: Recorder | undefined): ChatEventSink {
   return (event) => {
+    if (event.type === 'text' || event.type === 'reasoning' || event.type === 'tool_call_start') trace?.output();
     if (!onEvent) return;
     if (event.type !== 'usage') seen();
     try { onEvent(event); } catch (error) { throw new SinkError(error); }
@@ -71,6 +73,13 @@ export interface ChatOptions extends RequestOptions {
    * JSON string included). Off when absent.
    */
   debug?: (label: string, data: unknown) => void;
+  /**
+   * Gets one record of the call when it ends, however it ends: times, tokens, each request made, the kind of failure. No
+   * prompt, answer, tool name or key is in it, so it can stay on in production. The turn is the same with or without it.
+   */
+  onTrace?: AITraceSink;
+  /** Your own id for the record (`AITrace.traceId`), such as one for the conversation or for a `withRetry` run. Never sent to the provider. */
+  traceId?: string;
   /** Appended to "no model / no key" errors: tell users where to fix it. */
   settingsHint?: string;
   /**
@@ -96,6 +105,16 @@ export const TIMED_OUT = 'Timed out waiting for the model.';
  * `{ ok: false }` result, `retryable` when nothing was acted on.
  */
 export async function chat(conn: Connection, credential: ConnectionCredential, req: ChatRequest, options: ChatOptions = {}): Promise<AIChatResult> {
+  if (!options.onTrace) return runChat(conn, credential, req, options);
+  const trace = new Recorder(req, options.traceId);
+  const result = await runChat(conn, credential, req, options, trace);
+  trace.emit(options.onTrace, result);
+  return result;
+}
+
+/** `chat()` with the recorder its caller emits: the worker's starts before this does. */
+export async function runChat(conn: Connection, credential: ConnectionCredential, req: ChatRequest, options: ChatOptions, trace?: Recorder): Promise<AIChatResult> {
+  trace?.connection(conn);
   const controller = new AbortController();
   // Which limit passed, when one did: the whole-request one, or the idle one.
   let timedOut: 'idle' | 'total' | undefined;
@@ -114,19 +133,21 @@ export async function chat(conn: Connection, credential: ConnectionCredential, r
   };
   try {
     if (options.signal?.aborted) throw new DOMException('aborted', 'AbortError');
-    if (conn.kind === 'chrome-builtin') throw new Error('The on-device model has no tool calling.');
+    if (conn.kind === 'chrome-builtin') throw new Refused('The on-device model has no tool calling.', 'unsupported');
     const model = req.model ?? conn.model;
-    if (!model) throw new Error(`The AI connection has no model selected.${hint}`);
-    const onEvent = guarded(options.onEvent, () => { streamed = true; });
-    const ctx: Turn = { conn, credential, model, req, signal: controller.signal, fetch: fetchOf(options), idle, debug: options.debug, hint, onEvent };
+    if (!model) throw new Refused(`The AI connection has no model selected.${hint}`, 'no-model');
+    const onEvent = guarded(options.onEvent, () => { streamed = true; }, trace);
+    const ctx: Turn = { conn, credential, model, req, signal: controller.signal, fetch: fetchOf(options), idle, debug: options.debug, hint, onEvent, trace };
 
     // Chat Completions has no web search tool: with one asked for, the turn skips that protocol for the next candidate (the
     // Responses API, on OpenAI itself, Meta, xAI and DeepSeek) and fails before any request when no other remains.
     const all = protocolCandidates(conn, model);
     const candidates = webSearchTool(req) ? all.filter((p) => p !== 'chat-completions') : all;
-    if (candidates.length === 0) throw new Error(NO_WEB_SEARCH);
+    if (candidates.length === 0) throw new Refused(NO_WEB_SEARCH, 'unsupported');
     let mismatch: ProtocolMismatch | undefined;
     for (const protocol of candidates) {
+      if (mismatch) trace?.resent('protocol');
+      if (trace) trace.protocol = protocol;
       try {
         const result = await turn(protocol, ctx);
         if (candidates.length > 1) learnedProtocols.set(learnKey(conn, model), protocol);
@@ -147,10 +168,12 @@ export async function chat(conn: Connection, credential: ConnectionCredential, r
       ? new HttpError(refusal.status, `OpenCode serves ${model} on a protocol this library does not speak (${refusal.message}).`, refusal, refusal)
       : refusal;
   } catch (error) {
+    if (trace && error instanceof Refused) trace.reason = error.reason;
     if (options.signal?.aborted) return failed('Stopped.', { kind: 'stopped', ...cause(options.signal.reason) });
     if (controller.signal.aborted) return failed(TIMED_OUT, { kind: 'timeout', ...(timedOut ? { timeout: timedOut } : {}) });
     if (error instanceof SinkError) return failed(error.message, { kind: 'sink', cause: error.message });
     // A body that would not serialise: nothing went out, and the same request would fail the same way.
+    if (trace && error instanceof RequestError) trace.reason = 'unserialisable';
     if (error instanceof RequestError) return failed(error.message, { kind: 'request', cause: networkCause(error.cause) });
     // A dropped connection (the transport rejected, whatever it threw): nothing was acted on, so the caller may send the same
     // request again — unless output had streamed. Every request goes through `post`, so a `TypeError` thrown elsewhere (a cycle
@@ -307,6 +330,7 @@ interface Turn {
   debug?: (label: string, data: unknown) => void;
   hint: string;
   onEvent?: ChatEventSink;
+  trace?: Recorder;
 }
 
 /**
@@ -344,12 +368,15 @@ async function post(t: Turn, url: URL, headers: Record<string, string>, body: un
   try { json = JSON.stringify(body); } catch (error) { throw new RequestError(error); }
   t.debug?.('chat request', { connection: t.conn.label, url: url.origin + url.pathname, body: redactImages(body) });
   t.idle.touch();
+  const answered = t.trace?.request(json);
   try {
-    return await t.fetch(url, {
+    const res = await t.fetch(url, {
       method: 'POST', signal: t.signal,
       headers: { ...headers, 'content-type': 'application/json', accept: 'text/event-stream' },
       body: json,
     });
+    answered?.(res);
+    return res;
   } catch (error) {
     throw new TransportError(error);
   }
@@ -361,19 +388,19 @@ async function errorText(res: Response): Promise<string> {
 }
 
 function bodyOf(t: Turn, res: Response): ReadableStream<Uint8Array> {
-  if (!res.body) throw new Error('The provider sent no response body.');
-  return transportGuarded(t.idle.watch(res.body));
+  if (!res.body) throw new Refused('The provider sent no response body.', 'no-body');
+  return transportGuarded(t.idle.watch(res.body), t.trace);
 }
 
 /** The body with its read failures marked as the transport's: a connection that drops mid-stream is a network failure, not a request one. */
-function transportGuarded(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+function transportGuarded(body: ReadableStream<Uint8Array>, trace: Recorder | undefined): ReadableStream<Uint8Array> {
   const reader = body.getReader();
   return new ReadableStream<Uint8Array>({
     pull: async (controller) => {
       let next: ReadableStreamReadResult<Uint8Array>;
       try { next = await reader.read(); } catch (error) { throw new TransportError(error); }
       if (next.done) controller.close();
-      else controller.enqueue(next.value);
+      else { trace?.data(); controller.enqueue(next.value); }
     },
     cancel: (reason) => reader.cancel(reason),
   });
@@ -402,7 +429,7 @@ async function geminiTurn(t: Turn): Promise<AIChatResult> {
     : token ? { 'x-goog-api-key': token } : {};
   const res = await post(t, url, headers, geminiBody(t.req, t.model));
   if (!res.ok) throw httpError(res, await errorText(res));
-  return geminiResult(readSse(bodyOf(t, res)), t.onEvent);
+  return geminiResult(readSse(bodyOf(t, res)), t.onEvent, t.trace?.seen);
 }
 
 /** Google's Interactions API, with the key in `x-goog-api-key`. */
@@ -422,7 +449,7 @@ async function interactionsTurn(t: Turn): Promise<AIChatResult> {
     if (error.providerCode === 'rate_limit_exceeded' || error.providerCode === 'too_many_requests') throw new HttpError(error.status, error.message, { quota: 'minute', ...limit }, error);
     throw error;
   }
-  return interactionsResult(readSse(bodyOf(t, res)), t.onEvent);
+  return interactionsResult(readSse(bodyOf(t, res)), t.onEvent, t.trace?.seen);
 }
 
 /** Messages API: Anthropic itself (key or subscription), or another server serving it, such as OpenCode. */
@@ -431,8 +458,8 @@ async function anthropicTurn(t: Turn): Promise<AIChatResult> {
   const native = conn.kind === 'anthropic';
   const subscription = native && (conn.auth === 'oauth' || conn.auth === 'setup-token');
   const token = tokenOf(credential);
-  if (native && typeof credential === 'function') throw new Error('Anthropic takes a key or token, not a request signer.');
-  if (native && !token) throw new Error(`The AI connection has no key.${t.hint}`);
+  if (native && typeof credential === 'function') throw new Refused('Anthropic takes a key or token, not a request signer.', 'unsupported');
+  if (native && !token) throw new Refused(`The AI connection has no key.${t.hint}`, 'no-key');
   const system = subscription ? withClaudeCodeSystem(req.system).system : req.system ? [{ type: 'text' as const, text: req.system }] : [];
   // A native connection with a base URL (a proxy, a gateway serving the Messages API) is posted to there, else to Anthropic.
   const url = new URL(native && !conn.baseUrl ? `${ANTHROPIC_BASE}/v1/messages` : `${apiRoot(conn.baseUrl)}/messages`);
@@ -451,6 +478,7 @@ async function anthropicTurn(t: Turn): Promise<AIChatResult> {
     // assistant message has no thinking block to open with is refused too: once more with thinking off.
     const from = res.status === 400 ? refusedThinkingFrom(text, req.messages) ?? (manual && MUST_OPEN.test(text) ? req.messages.filter((m) => m.role === 'assistant').length - 1 : undefined) : undefined;
     if (from === undefined) throw httpError(res, text);
+    t.trace?.resent(/Invalid `signature`/i.test(text) ? 'signature' : 'thinking', 'thinking');
     res = await send(withoutThinkingFrom(req, from));
     if (!res.ok) {
       // Refused again over thinking: one last request with no thinking block anywhere (and, in manual mode, thinking off) — unless
@@ -458,11 +486,12 @@ async function anthropicTurn(t: Turn): Promise<AIChatResult> {
       const again = await errorText(res);
       const kept = req.messages.filter((m) => m.role === 'assistant').slice(0, Math.max(0, from)).some(hasThinking);
       if (!kept || !(res.status === 400 && isThinkingRefusal(again))) throw httpError(res, again);
+      t.trace?.resent(/Invalid `signature`/i.test(again) ? 'signature' : 'thinking', 'thinking');
       res = await send(withoutThinkingFrom(req, 0));
       if (!res.ok) throw httpError(res, await errorText(res));
     }
   }
-  return anthropicResult(readSse(bodyOf(t, res)), t.onEvent);
+  return anthropicResult(readSse(bodyOf(t, res)), t.onEvent, t.trace?.seen);
 }
 
 /** An assistant turn replaying a thinking block. */
@@ -489,13 +518,16 @@ function isThinkingRefusal(text: string): boolean {
   return INVALID_SIGNATURE.test(text) || CANNOT_MODIFY.test(text) || /Invalid `signature` in `thinking` block/i.test(text) || MUST_OPEN.test(text);
 }
 
+/** Each optional field as the request names it, for the trace. */
+const RESPONSES_FIELDS: Record<ResponsesField, string> = { include: 'include', summary: 'reasoning.summary', effort: 'reasoning.effort' };
+
 /** Responses API: the Codex backend for a ChatGPT sign-in, else `${baseUrl}/responses`. */
 async function responsesTurn(t: Turn): Promise<AIChatResult> {
   const { conn, credential, req } = t;
   const codex = conn.kind === 'chatgpt';
   const token = tokenOf(credential);
-  if (codex && typeof credential === 'function') throw new Error('ChatGPT takes a token, not a request signer.');
-  if (codex && !token) throw new Error(`The ChatGPT sign-in is missing.${t.hint}`);
+  if (codex && typeof credential === 'function') throw new Refused('ChatGPT takes a token, not a request signer.', 'unsupported');
+  if (codex && !token) throw new Refused(`The ChatGPT sign-in is missing.${t.hint}`, 'no-key');
   // Signed anew for each request: a signer may write into the URL.
   const headersFor = async (url: URL): Promise<Record<string, string>> => codex
     ? {
@@ -521,14 +553,14 @@ async function responsesTurn(t: Turn): Promise<AIChatResult> {
     const again = field !== undefined && !omit.has(field) && carriesField(body, field);
     const unthinking = !codex && asked.reasoning !== 'off' && wantsReasoningBack(conn, res.status, text);
     if (again || unthinking) {
-      if (again) omit.add(field); else asked = { ...asked, reasoning: 'off' };
+      if (again) { omit.add(field); t.trace?.resent('parameter', RESPONSES_FIELDS[field]); } else { asked = { ...asked, reasoning: 'off' }; t.trace?.resent('reasoning', 'reasoning'); }
       res = await send();
       continue;
     }
     // ChatGPT's refusals in its own words; no protocol fall-through there, the Codex backend is Responses only.
     throw codex ? new HttpError(res.status, codexHttpError(res.status, text), rateLimitOf(res.status, res.headers, text), failureSource(res, text, { message: false })) : httpError(res, text);
   }
-  return codexResult(readSse(bodyOf(t, res)), codex ? codexFailure : providerFailure, t.onEvent, { providerText: !codex, server });
+  return codexResult(readSse(bodyOf(t, res)), codex ? codexFailure : providerFailure, t.onEvent, { providerText: !codex, server, seen: t.trace?.seen });
 }
 
 /**
@@ -574,18 +606,21 @@ async function chatCompletionsTurn(t: Turn): Promise<AIChatResult> {
     const error = httpError(res, text);
     if (asked.reasoning !== 'off' && wantsReasoningBack(t.conn, res.status, text)) {
       asked = { ...asked, reasoning: 'off' };
+      t.trace?.resent('reasoning', 'thinking');
       res = await send();
       continue;
     }
     // A model that cannot do without reasoning gets the least it takes for `off`.
     if (body['reasoning_effort'] === 'none' && reasoningIsMandatory(res.status, text)) {
       omit.add('none');
+      t.trace?.resent('reasoning', 'reasoning_effort');
       res = await send();
       continue;
     }
     // Reasoning sent back that the provider does not take: once more without it, the turns' text and calls being enough to go on.
     if (!omit.has('reasoning_details') && refusesReasoningBack(res.status, text) && (body['messages'] as Array<Record<string, unknown>>).some((m) => 'reasoning_details' in m)) {
       omit.add('reasoning_details');
+      t.trace?.resent('reasoning', 'reasoning_details');
       res = await send();
       continue;
     }
@@ -597,9 +632,10 @@ async function chatCompletionsTurn(t: Turn): Promise<AIChatResult> {
       && !(droppable && /^(unsupported|unknown)_parameter$/.test(error.providerCode ?? ''))) throw new ProtocolMismatch(error);
     if (!droppable) throw error;
     omit.add(field);
+    t.trace?.resent('parameter', field);
     res = await send();
   }
-  return openaiResult(readSse(bodyOf(t, res)), t.onEvent, { keepReasoning: isDeepSeek(t.conn.baseUrl), keepDetails: isOpenRouter(t.conn.baseUrl) });
+  return openaiResult(readSse(bodyOf(t, res)), t.onEvent, { keepReasoning: isDeepSeek(t.conn.baseUrl), keepDetails: isOpenRouter(t.conn.baseUrl), seen: t.trace?.seen });
 }
 
 /* ── failures ────────────────────────────────────────────────────── */
