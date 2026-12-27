@@ -150,6 +150,24 @@ describe('every request the turn made', () => {
     expect(trace).toMatchObject({ provider: 'openrouter', reasoning: 'off', attempts: [{ resent: 'reasoning', changed: ['reasoning_effort'] }, { status: 200 }] });
   });
 
+  it('reasoning DeepSeek wants back: what changes is what the two bodies differ by', async () => {
+    for (const protocol of ['chat-completions', 'responses'] as const) for (const reasoning of [undefined, 'high'] as const) {
+      const bodies: Array<Record<string, unknown>> = [];
+      const traces: AITrace[] = [];
+      let n = 0;
+      const fetch = async (_url: string | URL, init?: RequestInit) => {
+        bodies.push(JSON.parse(init!.body as string));
+        return n++ ? new Response(openaiSse(protocol === 'responses' ? responses : completions)) : refused(400, { message: 'The `reasoning_content` in the thinking mode must be passed back to the API.' })();
+      };
+      const history: ChatRequest['messages'] = [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b', toolCalls: [{ id: 'c', name: TOOL, args: {} }] }, { role: 'tool', toolCallId: 'c', name: TOOL, content: 'd' }] as never;
+      await chat(conn('https://api.deepseek.com/v1', protocol, 'deepseek-flash'), KEY, { ...req, messages: history, ...(reasoning ? { reasoning } : {}) }, { fetch, onTrace: (t) => { traces.push(t); } });
+      expect(bodies.length).toBe(2);
+      const [one, two] = bodies as [Record<string, unknown>, Record<string, unknown>];
+      const differ = [...new Set([...Object.keys(one), ...Object.keys(two)])].filter((key) => JSON.stringify(one[key]) !== JSON.stringify(two[key]));
+      expect.soft([...(traces[0]!.attempts[0]!.changed ?? [])].sort(), `${protocol} ${reasoning}`).toEqual(differ.sort());
+    }
+  });
+
   it('thinking blocks refused, by their signature and then altogether', async () => {
     const thinking = (signature: string) => ({ protocol: 'anthropic', blocks: [{ type: 'thinking', thinking: PROMPT, signature }, { type: 'text', text: 'a' }] });
     const history: ChatRequest['messages'] = [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'a', providerState: thinking('s1') }, { role: 'user', content: 'b' }, { role: 'assistant', content: 'a', providerState: thinking('s2') }, { role: 'user', content: 'c' }];

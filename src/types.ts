@@ -603,7 +603,7 @@ export interface AITrace {
   durationMs: number;
   /** The worker's part before the turn: loading the connection, refreshing its token. Absent from the core's `chat()`. */
   setupMs?: number;
-  /** Until the first text, reasoning or tool call was read, the provider's own search included, whether or not there was an `onEvent`. */
+  /** Until the first text, reasoning or tool call was read, the provider's own search included, whether or not there was an `onEvent`. What the turn does not give you as one of these, such as media, is not counted. */
   firstOutputMs?: number;
   /** Until the last event of the answer arrived, a server's keep-alives left out: a stream that stalled is told from one that was slow. */
   lastDataMs?: number;

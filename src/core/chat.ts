@@ -612,7 +612,7 @@ async function chatCompletionsTurn(t: Turn): Promise<AIChatResult> {
     const error = httpError(res, text);
     if (asked.reasoning !== 'off' && wantsReasoningBack(t.conn, res.status, text)) {
       asked = { ...asked, reasoning: 'off' };
-      t.trace?.resent('reasoning', 'thinking');
+      t.trace?.resent('reasoning', 'thinking', ...('reasoning_effort' in body ? ['reasoning_effort'] : []));
       res = await send();
       continue;
     }
