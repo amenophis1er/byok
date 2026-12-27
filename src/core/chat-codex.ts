@@ -232,7 +232,7 @@ export const codexFailure = (body: string): string => codexHttpError(0, body).re
 
 /** Whether an item is output already: a call, the provider's own search included, or a message or reasoning with words in it. */
 function holdsOutput(item: Record<string, any> | null | undefined): boolean {
-  if (/_call$/.test(String(item?.['type']))) return true;
+  if (item?.['type'] === 'function_call' || item?.['type'] === 'web_search_call') return true;
   return [item?.['content'], item?.['summary']].some((parts) => Array.isArray(parts) && parts.some((part) => part?.text));
 }
 

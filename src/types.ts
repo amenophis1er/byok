@@ -579,7 +579,7 @@ export interface AITraceAttempt {
   requestId?: string;
   /** Why another request followed: the model is on another protocol, the reasoning (its level, or an earlier turn's) was refused, so were an earlier turn's thinking blocks or their signature, or an optional field. */
   resent?: 'protocol' | 'reasoning' | 'thinking' | 'signature' | 'parameter';
-  /** The request's fields removed or changed for the next one: names from this library's own list, never a value. */
+  /** The request's fields removed or changed for the next one: names of the provider's own fields, never a value; `messages.thinking` is the thinking blocks of earlier turns, `thinking` the setting. */
   changed?: string[];
 }
 

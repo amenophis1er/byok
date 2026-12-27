@@ -475,8 +475,18 @@ async function anthropicTurn(t: Turn): Promise<AIChatResult> {
   // In manual (extended) thinking mode the latest assistant turn must open with a thinking block; a retry that strips it, or a
   // turn that never had one, runs with thinking off for that one request. Adaptive mode has no such rule.
   const manual = claudeThinking(t.model) === 'enabled' && req.reasoning !== undefined && req.reasoning !== 'off';
-  const send = (r: ChatRequest) => post(t, url, headers, anthropicBody(manual ? { ...r, reasoning: undefined } : r, t.model, system));
-  let res = await post(t, url, headers, anthropicBody(req, t.model, system));
+  let body = anthropicBody(req, t.model, system);
+  /** The request again without some thinking, `refusal` being what the API said of it. */
+  const resend = (r: ChatRequest, refusal: string) => {
+    const next = anthropicBody(manual ? { ...r, reasoning: undefined } : r, t.model, system);
+    if (t.trace) {
+      const changed = [...new Set([...Object.keys(body), ...Object.keys(next)])].filter((key) => JSON.stringify(body[key]) !== JSON.stringify(next[key]));
+      t.trace.resent(/Invalid `signature`/i.test(refusal) ? 'signature' : 'thinking', ...changed.map((key) => (key === 'messages' ? 'messages.thinking' : key)));
+    }
+    body = next;
+    return post(t, url, headers, body);
+  };
+  let res = await post(t, url, headers, body);
   if (!res.ok) {
     const text = await errorText(res);
     // The API refused the thinking blocks it had itself signed (an edited prefix, a block bound to another conversation): once more
@@ -484,16 +494,14 @@ async function anthropicTurn(t: Turn): Promise<AIChatResult> {
     // assistant message has no thinking block to open with is refused too: once more with thinking off.
     const from = res.status === 400 ? refusedThinkingFrom(text, req.messages) ?? (manual && MUST_OPEN.test(text) ? req.messages.filter((m) => m.role === 'assistant').length - 1 : undefined) : undefined;
     if (from === undefined) throw httpError(res, text);
-    t.trace?.resent(/Invalid `signature`/i.test(text) ? 'signature' : 'thinking', 'thinking');
-    res = await send(withoutThinkingFrom(req, from));
+    res = await resend(withoutThinkingFrom(req, from), text);
     if (!res.ok) {
       // Refused again over thinking: one last request with no thinking block anywhere (and, in manual mode, thinking off) — unless
       // that is what was just sent, no earlier turn having kept any.
       const again = await errorText(res);
       const kept = req.messages.filter((m) => m.role === 'assistant').slice(0, Math.max(0, from)).some(hasThinking);
       if (!kept || !(res.status === 400 && isThinkingRefusal(again))) throw httpError(res, again);
-      t.trace?.resent(/Invalid `signature`/i.test(again) ? 'signature' : 'thinking', 'thinking');
-      res = await send(withoutThinkingFrom(req, 0));
+      res = await resend(withoutThinkingFrom(req, 0), again);
       if (!res.ok) throw httpError(res, await errorText(res));
     }
   }
@@ -626,7 +634,7 @@ async function chatCompletionsTurn(t: Turn): Promise<AIChatResult> {
     // Reasoning sent back that the provider does not take: once more without it, the turns' text and calls being enough to go on.
     if (!omit.has('reasoning_details') && refusesReasoningBack(res.status, text) && (body['messages'] as Array<Record<string, unknown>>).some((m) => 'reasoning_details' in m)) {
       omit.add('reasoning_details');
-      t.trace?.resent('reasoning', 'reasoning_details');
+      t.trace?.resent('reasoning', 'messages.reasoning_details');
       res = await send();
       continue;
     }

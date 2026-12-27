@@ -168,6 +168,12 @@ describe('every request the turn made', () => {
     }
   });
 
+  it('OpenRouter\'s reasoning of an earlier turn refused', async () => {
+    const history: ChatRequest['messages'] = [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b', providerState: { protocol: 'chat-completions', extraContent: {}, reasoningDetails: [{ type: 'reasoning.text', text: SAID, signature: 's' }] } }, { role: 'user', content: 'c' }] as never;
+    const { trace } = await traced(conn('https://openrouter.ai/api/v1'), [refused(400, { message: 'Invalid signature in reasoning_details' }), sse(openaiSse(completions))], { messages: history });
+    expect(trace.attempts).toMatchObject([{ resent: 'reasoning', changed: ['messages.reasoning_details'] }, { status: 200 }]);
+  });
+
   it('thinking blocks refused, by their signature and then altogether', async () => {
     const thinking = (signature: string) => ({ protocol: 'anthropic', blocks: [{ type: 'thinking', thinking: PROMPT, signature }, { type: 'text', text: 'a' }] });
     const history: ChatRequest['messages'] = [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'a', providerState: thinking('s1') }, { role: 'user', content: 'b' }, { role: 'assistant', content: 'a', providerState: thinking('s2') }, { role: 'user', content: 'c' }];
@@ -176,7 +182,10 @@ describe('every request the turn made', () => {
       refused(400, { type: 'invalid_request_error', message: '`thinking` blocks in the latest assistant message cannot be modified' }),
       sse(anthropicSse(messages)),
     ], { messages: history });
-    expect(trace.attempts.map((a) => [a.status, a.resent, a.changed])).toEqual([[400, 'signature', ['thinking']], [400, 'thinking', ['thinking']], [200, undefined, undefined]]);
+    expect(trace.attempts.map((a) => [a.status, a.resent, a.changed])).toEqual([[400, 'signature', ['messages.thinking']], [400, 'thinking', ['messages.thinking']], [200, undefined, undefined]]);
+    // on a model whose thinking is a budget, the setting goes too
+    const older = await traced({ ...CLAUDE, model: 'claude-sonnet-4-5' }, [refused(400, { type: 'invalid_request_error', message: 'messages.3.content.0: Invalid `signature` in `thinking` block' }), sse(anthropicSse(messages))], { messages: history, reasoning: 'high', maxTokens: 8000 });
+    expect(older.trace.attempts[0]!.changed).toEqual(expect.arrayContaining(['messages.thinking', 'thinking']));
   });
 
   it('a second request that never goes out is not told of', async () => {
@@ -322,6 +331,9 @@ describe('the first output is when it was read', () => {
         expect.soft(typeof await first(openai!, item(when, { type: 'reasoning', summary: [{ type: 'summary_text', text }] })), `${when} reasoning "${text}"`).toBe(text ? 'number' : 'undefined');
       }
       expect(await first(openai!, item(when, { type: 'reasoning', summary: [] }))).toBeUndefined();
+      // neither is given to the app as text, reasoning or a call
+      expect(await first(openai!, item(when, { type: 'message', content: [{ type: 'refusal', refusal: SAID }] }))).toBeUndefined();
+      expect(await first(openai!, item(when, { type: 'image_generation_call', status: 'in_progress' }))).toBeUndefined();
     }
     expect(await first(googleNew!, openaiSse([{ event_type: 'step.start', index: 0, step: { type: 'google_search_call', id: 'g1', arguments: {} } }], false))).toBeTypeOf('number');
     expect(await first(google!, openaiSse([{ candidates: [{ groundingMetadata: { webSearchQueries: [SAID] } }] }], false))).toBeTypeOf('number');
