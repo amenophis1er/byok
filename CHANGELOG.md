@@ -3,7 +3,7 @@
 All notable changes to this package. It follows [semantic versioning](https://semver.org);
 while on 0.x, a breaking change bumps the minor version.
 
-## Unreleased
+## 0.1.22
 
 - **`onTrace`: one record of each `chat()` call, for a log or a chart.** Times (whole, first output, last data), tokens,
   the model and provider, every request made with the provider's request id and why another followed, and the kind of
